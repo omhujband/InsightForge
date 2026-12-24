@@ -46,7 +46,8 @@ def build_text_report(name: str, df: pd.DataFrame, items: dict | None = None) ->
         fc = items["forecast"]
         L += ["", f"=== FORECAST: {fc['target']} ({fc['freq']}, {fc['horizon']} periods, model {fc['model']})", _df_text(fc["fdf"], 12)]
         if fc["bt"]:
-            L.append(f"Backtest MAE={fc['bt']['mae']:,.1f}; vs naive: {fc['bt']['improvement_vs_naive_pct']:+.0f}%")
+            imp = fc["bt"]["improvement_vs_naive_pct"]
+            L.append(f"Backtest MAE={fc['bt']['mae']:,.1f}" + ("" if imp is None else f"; vs naive: {imp:+.0f}%"))
     if "cleaning" in items:
         L += ["", "=== DATA CLEANING LOG"] + [f"- {x}" for x in items["cleaning"]]
     if "sql" in items:

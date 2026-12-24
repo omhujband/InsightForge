@@ -133,21 +133,14 @@ def main():
     for ds_name, ds in dfs.items():
         drop_replaced_results(ds_name, ds)
 
-    if st.session_state.history:
-        st.sidebar.divider()
-        st.sidebar.subheader("📝 Analysis history")
-        for o in reversed(st.session_state.history[-8:]):
-            with st.sidebar.expander(o.question[:55]):
-                st.write(agent_preview(o))
-        if st.sidebar.button("🗑 Clear history"):
-            st.session_state.history, st.session_state.last_outcome = [], None
-            st.rerun()
+    history_box = st.sidebar.container()  # filled after the tabs, so it includes this run's answers
 
     st.title("📊 InsightForge - AI Data Analyst")
     st.caption("Upload data → ask questions in plain English → verified calculations → insights, reports and forecasts")
     if not dfs and not docs:
         st.info("👈 Upload a dataset (CSV / Excel / JSON) or a document (PDF / TXT) in the sidebar, "
                 "or switch on **Use sample data** to explore the app.")
+        render_history(history_box)
         st.stop()
 
     name, df = None, None
@@ -168,6 +161,27 @@ def main():
                     fn(ctx)
                 except Exception as exc:  # keep one broken tab from taking down the page
                     st.error(f"This section hit an unexpected error: {exc}")
+    render_history(history_box)
+
+
+def clear_history():
+    """Forget every question and answer: AI Analyst, Copilot and Documents."""
+    ss = st.session_state
+    ss.history, ss.last_outcome, ss.copilot_history, ss.rag_history = [], None, [], []
+
+
+def render_history(box):
+    ss = st.session_state
+    if not (ss.history or ss.copilot_history or ss.rag_history):
+        return
+    with box:
+        st.divider()
+        if ss.history:
+            st.subheader("📝 Analysis history")
+            for o in reversed(ss.history[-8:]):
+                with st.expander(o.question[:55]):
+                    st.write(agent_preview(o))
+        st.button("🗑 Clear history", on_click=clear_history)
 
 
 def agent_preview(o) -> str:
