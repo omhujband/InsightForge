@@ -239,9 +239,10 @@ def render_evaluation(ctx):
             rows.append({"Question": q, "Expected": str(round(expected, 4) if isinstance(expected, float) else expected),
                          "AI answer": got, "Correct": correct, "Attempts": o.attempts})
             bar.progress((i + 1) / len(bench))
-        st.session_state.benchmark = rows
-    rows = st.session_state.get("benchmark")
-    if rows:
+        st.session_state.benchmark = {"dataset": ctx.name, "rows": rows}
+    bm = st.session_state.get("benchmark")
+    if bm and bm["dataset"] == ctx.name and bm["rows"]:
+        rows = bm["rows"]
         acc = 100 * sum(r["Correct"] for r in rows) / len(rows)
         st.metric("Benchmark accuracy", f"{acc:.0f}%", help=f"{len(rows)} questions")
         st.dataframe(pd.DataFrame(rows), width="stretch")
@@ -274,9 +275,11 @@ def render_sql(ctx):
             st.session_state.sql_ds = ctx.name
         except ValueError as exc:
             st.session_state.sql_result, st.session_state.sql_err = None, str(exc)
-    if st.session_state.get("sql_err"):
+            st.session_state.sql_ds = ctx.name
+    current = st.session_state.get("sql_ds") == ctx.name
+    if current and st.session_state.get("sql_err"):
         st.error(st.session_state.sql_err)
-    res = st.session_state.get("sql_result")
+    res = st.session_state.get("sql_result") if current else None
     if res is not None:
         st.dataframe(res, width="stretch")
         st.download_button("⬇ Download SQL result", res.to_csv(index=False), "sql_result.csv", "text/csv")
@@ -348,7 +351,7 @@ def render_forecast(ctx):
         except Exception as exc:
             st.error(f"Forecast failed: {exc}")
     fc = st.session_state.get("forecast")
-    if not fc:
+    if not fc or fc["dataset"] != ctx.name:
         return
     bt = fc["bt"]
     if bt:
@@ -390,7 +393,7 @@ def render_root_cause(ctx):
             except LLMUnavailable as exc:
                 st.error(str(exc))
     rc = st.session_state.get("root_cause")
-    if rc:
+    if rc and rc["dataset"] == ctx.name:
         with st.expander("📐 Computed evidence (facts used)", expanded=True):
             st.text(rc["evidence"])
         st.markdown(rc["answer"])
@@ -486,8 +489,9 @@ def render_copilot(ctx):
                 st.session_state.copilot_history.append({"q": q.strip(), "a": agent.copilot_answer(ctx.router, ctx.df, q.strip()), "ds": ctx.name})
             except LLMUnavailable as exc:
                 st.error(str(exc))
-    for item in reversed(st.session_state.copilot_history[-10:]):
-        with st.expander(item["q"], expanded=item is st.session_state.copilot_history[-1]):
+    mine = [x for x in st.session_state.copilot_history if x.get("ds") == ctx.name]
+    for item in reversed(mine[-10:]):
+        with st.expander(item["q"], expanded=item is mine[-1]):
             st.markdown(item["a"])
 
 
@@ -528,9 +532,11 @@ def render_reports(ctx):
         st.text(text)
     c1, c2 = st.columns(2)
     c1.download_button("⬇ Download text report", text, "executive_report.txt", "text/plain")
+    content = text.split("\n", 2)[2]  # without the title and "Generated:" time
     if c2.button("📄 Build PDF report", key="pdf_build"):
-        st.session_state.pdf_bytes = reports.build_pdf_report(ctx.name, ctx.df, items)
-    if st.session_state.get("pdf_bytes"):
-        c2.download_button("⬇ Download PDF", st.session_state.pdf_bytes, "AI_Data_Analyst_Report.pdf", "application/pdf")
+        st.session_state.pdf = {"content": content, "bytes": reports.build_pdf_report(ctx.name, ctx.df, items)}
+    pdf = st.session_state.get("pdf")
+    if pdf and pdf["content"] == content:
+        c2.download_button("⬇ Download PDF", pdf["bytes"], "AI_Data_Analyst_Report.pdf", "application/pdf")
     if not avail:
         st.info("Nothing from the AI features has been run yet, so the report only has the dataset overview.")

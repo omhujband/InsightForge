@@ -34,7 +34,7 @@ DOC_ONLY = {"rag"}  # tabs that work without a tabular dataset
 DEFAULTS = {
     "use_sample": False, "derived": {}, "history": [], "last_outcome": None, "suggestions": {},
     "kb": None, "kb_sig": None, "kb_notes": [], "rag_history": [], "copilot_history": [],
-    "cleaning": {},
+    "cleaning": {}, "data_sigs": {},
 }
 
 
@@ -74,6 +74,31 @@ def collect_sources(uploaded):
     return dfs, docs, problems
 
 
+def drop_replaced_results(name, df):
+    """Forget results of a dataset whose contents changed under the same name (re-cleaned, re-uploaded)."""
+    try:
+        rows = pd.util.hash_pandas_object(df, index=False)
+    except TypeError:  # unhashable cells, e.g. nested lists from JSON
+        rows = pd.util.hash_pandas_object(df.astype(str), index=False)
+    sig = hash((tuple(map(str, df.columns)), rows.values.tobytes()))
+    ss = st.session_state
+    if ss.data_sigs.setdefault(name, sig) == sig:
+        return
+    ss.data_sigs[name] = sig
+    ss.history = [o for o in ss.history if o.dataset != name]
+    ss.copilot_history = [x for x in ss.copilot_history if x.get("ds") != name]
+    if ss.last_outcome is not None and ss.last_outcome.dataset == name:
+        ss.last_outcome = None
+    ss.cleaning.pop(name, None)
+    ss.suggestions.pop(name, None)
+    for key in ("forecast", "root_cause", "benchmark"):
+        if (ss.get(key) or {}).get("dataset") == name:
+            del ss[key]
+    if ss.get("sql_ds") == name:
+        for key in ("sql_result", "sql_err", "sql_ds"):
+            ss.pop(key, None)
+
+
 def main():
     charts.register_template()
     for k, v in DEFAULTS.items():
@@ -105,6 +130,8 @@ def main():
     dfs, docs, problems = collect_sources(uploaded)
     for p in problems:
         st.sidebar.error(p)
+    for ds_name, ds in dfs.items():
+        drop_replaced_results(ds_name, ds)
 
     if st.session_state.history:
         st.sidebar.divider()
