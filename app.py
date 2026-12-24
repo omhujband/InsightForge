@@ -35,6 +35,7 @@ DEFAULTS = {
     "use_sample": False, "derived": {}, "history": [], "last_outcome": None, "suggestions": {},
     "kb": None, "kb_sig": None, "kb_notes": [], "rag_history": [], "copilot_history": [],
     "cleaning": {}, "data_sigs": {}, "confirm_clear": False,
+    "column_types": {},
 }
 
 
@@ -132,6 +133,9 @@ def main():
         st.sidebar.error(p)
     for ds_name, ds in dfs.items():
         drop_replaced_results(ds_name, ds)
+    raw, type_notes = dict(dfs), {}  # type changes come after the check above, so they never delete results
+    for ds_name, ds in raw.items():
+        dfs[ds_name], type_notes[ds_name] = analytics.apply_column_types(ds, st.session_state.column_types.get(ds_name))
 
     history_box = st.sidebar.container()  # filled after the tabs, so it includes this run's answers
 
@@ -149,6 +153,9 @@ def main():
             st.session_state.dataset_picker = st.session_state.pop("next_dataset")
         name = st.selectbox("📂 Dataset", list(dfs), key="dataset_picker")
         df = dfs[name]
+        for note in type_notes[name]:
+            st.warning(note)
+        views.render_column_types(name, raw[name], df)
     ctx = SimpleNamespace(router=router, df=df, name=name, dfs=dfs, docs=docs, embedder=embedder, role=user.role)
 
     allowed = [t for t in TABS if auth.can(user.role, t[0])]

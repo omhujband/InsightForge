@@ -32,6 +32,40 @@ def _fmt(v):
     return f"{v:,.2f}" if isinstance(v, float) else str(v)
 
 
+# ----------------------------------------------------------------------------- column types
+def render_column_types(name, raw, df):
+    saved = st.session_state.column_types.get(name, {})
+    with st.expander("🏷 Column types (fix a wrong guess)"):
+        a, b = st.columns(2)
+        col = a.selectbox("Column", list(raw.columns), key=f"type_col_{name}")
+        options = ["Auto", *A.TYPE_ROLES]
+        now = next((label for label, role in A.TYPE_ROLES.items() if role == saved.get(col)), "Auto")
+        choice = b.selectbox("Use as", options, index=options.index(now), key=f"type_as_{name}_{col}")
+        st.caption(f"`{col}` is currently treated as: **{A.infer_roles(df)[col]}**")
+        apply = st.button("Apply type", key="type_apply")
+        if saved:
+            st.markdown("Your changes: " + ", ".join(f"`{c}` → {r}" for c, r in saved.items()))
+        reset = bool(saved) and st.button("Reset all to Auto", key="type_reset")
+        new = dict(saved)
+        if apply and choice == "Auto":
+            new.pop(col, None)
+        elif apply:
+            trial, notes = A.apply_column_types(raw[[col]], {col: A.TYPE_ROLES[choice]})
+            if col not in trial.attrs.get("role_overrides", {}):
+                st.error(notes[0])
+                return
+            new[col] = A.TYPE_ROLES[choice]
+        if reset:
+            new = {}
+        if new != saved:
+            st.session_state.column_types[name] = new
+            st.session_state.cleaning.pop(name, None)  # the cleaned copy was made with the old types
+            if reset:
+                for key in [k for k in st.session_state if str(k).startswith(f"type_as_{name}_")]:
+                    del st.session_state[key]
+            st.rerun()
+
+
 # ----------------------------------------------------------------------------- dashboard
 def render_dashboard(ctx):
     df, k = ctx.df, ctx.name
@@ -532,7 +566,7 @@ def render_reports(ctx):
         st.text(text)
     c1, c2 = st.columns(2)
     c1.download_button("⬇ Download text report", text, "executive_report.txt", "text/plain")
-    content = text.split("\n", 2)[2]  # without the title and "Generated:" time
+    content = text.split("\n", 2)[2] + repr(ctx.df.attrs.get("role_overrides"))  # minus title and time
     if c2.button("📄 Build PDF report", key="pdf_build"):
         st.session_state.pdf = {"content": content, "bytes": reports.build_pdf_report(ctx.name, ctx.df, items)}
     pdf = st.session_state.get("pdf")

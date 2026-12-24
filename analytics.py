@@ -58,6 +58,51 @@ def as_datetime(df: pd.DataFrame, col: str) -> pd.Series:
     return pd.to_datetime(s, errors="coerce", format="mixed")
 
 
+# ----------------------------------------------------------------------------- user-chosen column types
+TYPE_ROLES = {"ID": "id", "Number": "numeric", "Date": "datetime", "Category": "categorical"}
+
+
+def _to_number(s: pd.Series) -> pd.Series:
+    return pd.to_numeric(s.astype(str).str.replace(r"[,\s$₹€£%]", "", regex=True), errors="coerce")
+
+
+def _to_date(s: pd.Series) -> pd.Series:
+    if pd.api.types.is_datetime64_any_dtype(s):
+        return s
+    if pd.api.types.is_numeric_dtype(s):  # only years (2024) or 20240105, never epoch nanoseconds
+        s = s.where(s % 1 == 0).astype("Int64").astype(str)
+        s = s.where(s.str.len().isin([4, 8]))
+    return pd.to_datetime(s, errors="coerce", format="mixed")
+
+
+def apply_column_types(df: pd.DataFrame, types: dict | None):
+    """Apply the user's column types to a copy. Returns (df, warnings); infer_roles honours them."""
+    types = {c: r for c, r in (types or {}).items() if c in df.columns}
+    if not types:
+        return df, []
+    out, applied, notes = df.copy(), {}, []
+    for c, role in types.items():
+        s = out[c]
+        if role in ("numeric", "datetime"):
+            word = "number" if role == "numeric" else "date"
+            if role == "datetime":
+                conv = _to_date(s)
+            elif pd.api.types.is_bool_dtype(s):
+                conv = s.astype(int)
+            else:
+                conv = s if pd.api.types.is_numeric_dtype(s) else _to_number(s)
+            if s.notna().any() and not conv.notna().any():
+                notes.append(f"'{c}': no value can be read as a {word}, so its type is unchanged.")
+                continue
+            lost = int(conv.isna().sum() - s.isna().sum())
+            if lost:
+                notes.append(f"'{c}': {lost:,} value(s) are not a valid {word} and now count as missing.")
+            out[c] = conv
+        applied[c] = role
+    out.attrs["role_overrides"] = {**df.attrs.get("role_overrides", {}), **applied}
+    return out, notes
+
+
 # ----------------------------------------------------------------------------- profiling
 def infer_roles(df: pd.DataFrame) -> dict[str, str]:
     """Classify each column: id | numeric | datetime | categorical | text | boolean."""
@@ -85,6 +130,7 @@ def infer_roles(df: pd.DataFrame) -> dict[str, str]:
                 roles[c] = "categorical"
             else:
                 roles[c] = "text"
+    roles.update({c: r for c, r in df.attrs.get("role_overrides", {}).items() if c in roles})
     return roles
 
 
@@ -226,7 +272,7 @@ def _placeholder_mask(s: pd.Series) -> pd.Series:
 def _numeric_text_cols(df):
     cols = []
     for c in _text_cols(df):
-        if _ID_NAME_RE.search(c):
+        if _ID_NAME_RE.search(c) or df.attrs.get("role_overrides", {}).get(c) in ("id", "categorical"):
             continue
         nn = df[c].dropna().astype(str)
         if nn.empty:
@@ -238,7 +284,8 @@ def _numeric_text_cols(df):
 
 
 def _date_text_cols(df):
-    return [c for c in _text_cols(df) if df[c].dropna().astype(str).head(200).str.match(_DATE_RE).mean() >= 0.9
+    return [c for c in _text_cols(df) if df.attrs.get("role_overrides", {}).get(c) not in ("id", "categorical")
+            and df[c].dropna().astype(str).head(200).str.match(_DATE_RE).mean() >= 0.9
             and df[c].notna().any()]
 
 
@@ -280,7 +327,7 @@ def apply_cleaning(df: pd.DataFrame, keys: list[str]):
         log.append(f"Replaced {n} placeholder cells with missing values")
     if "numeric_text" in keys:
         for c in _numeric_text_cols(out):
-            out[c] = pd.to_numeric(out[c].astype(str).str.replace(r"[,\s$₹€£%]", "", regex=True), errors="coerce")
+            out[c] = _to_number(out[c])
             log.append(f"Converted '{c}' to numeric")
     if "dates" in keys:
         for c in _date_text_cols(out):
