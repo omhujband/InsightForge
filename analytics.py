@@ -218,9 +218,15 @@ def build_evidence(df: pd.DataFrame, target: str | None = None) -> str:
         if dates:
             ts = pd.DataFrame({"d": as_datetime(df, dates[0]), "y": t}).dropna().set_index("d")["y"]
             m = ts.resample("MS").sum() if len(ts) else ts
-            if len(m) >= 3:
+            partial = incomplete_periods(ts.index.to_series(), "MS")
+            if partial:
+                m = m[[f"{i:%Y-%m}" not in {str(p) for p in partial} for i in m.index]]
+                out.append("Incomplete months left out of the trend (not comparable with full months): "
+                           + ", ".join(str(p) for p in partial))
+            if len(m) >= 2:
                 last = m.iloc[-3:]
-                out.append("Last 3 periods (monthly sum): " + ", ".join(f"{i:%Y-%m}={v:.4g}" for i, v in last.items()))
+                out.append(f"Last {len(last)} complete months (monthly sum): "
+                           + ", ".join(f"{i:%Y-%m}={v:.4g}" for i, v in last.items()))
     else:
         out.append("No numeric target column available.")
     return "\n".join(out)
@@ -356,15 +362,40 @@ def apply_cleaning(df: pd.DataFrame, keys: list[str]):
 FREQS = {"Daily": ("D", 7), "Weekly": ("W", 52), "Monthly": ("MS", 12)}
 
 
-def build_series(df, date_col, target_col, freq, agg="sum", drop_last=True) -> pd.Series:
+def incomplete_periods(dates: pd.Series, freq: str) -> list[pd.Period]:
+    """First/last week or month the data only partly covers, judged by the usual gap between dates."""
+    idx = pd.DatetimeIndex(dates.dropna())
+    if idx.tz is not None:
+        idx = idx.tz_localize(None)
+    d = pd.Series(idx.normalize().unique()).sort_values()
+    if freq == "D" or len(d) < 2:
+        return []
+    gap = int(d.diff().dt.days.dropna().quantile(0.9, interpolation="higher"))  # tolerates weekends off
+    step = pd.DateOffset(months=round(gap / 30.44)) if gap >= 28 else pd.Timedelta(days=gap)
+    code = "M" if freq == "MS" else freq
+    first, last = d.iloc[0], d.iloc[-1]
+    head, tail = first.to_period(code), last.to_period(code)
+    out = [head] if first - step >= head.start_time else []
+    if last + step <= tail.end_time.normalize() and tail not in out:
+        out.append(tail)
+    return out
+
+
+def build_series(df, date_col, target_col, freq, agg="sum", drop_partial=True) -> pd.Series:
     d = pd.DataFrame({"ds": as_datetime(df, date_col),
                       "y": pd.to_numeric(df[target_col], errors="coerce")}).dropna()
     if d.empty:
         raise ValueError("No valid (date, value) rows to forecast from.")
     r = d.set_index("ds")["y"].sort_index().resample(freq)
     ser = r.sum() if agg == "sum" else r.mean().interpolate()
-    if drop_last and freq != "D" and len(ser) > 2:
-        ser = ser.iloc[:-1]  # last bucket is usually incomplete
+    partial = incomplete_periods(d["ds"], freq) if drop_partial else []
+    if partial:
+        idx = ser.index.tz_localize(None) if ser.index.tz is not None else ser.index
+        keep = ~idx.to_period(partial[0].freq).isin(partial)
+        if keep.sum() >= 2:
+            ser = ser[keep]
+            ser.attrs["dropped"] = [f"{p.start_time:%b %Y}" if freq == "MS" else f"week of {p.start_time:%d %b %Y}"
+                                    for p in partial]
     return ser
 
 

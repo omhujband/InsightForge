@@ -371,11 +371,11 @@ def render_forecast(ctx):
     horizon = d[0].slider("Periods to forecast", 3, 60, 6, key="fc_h")
     models = ["builtin"] + (["prophet"] if A.prophet_available() else [])
     model = d[1].selectbox("Model", models, format_func=lambda m: "Trend + seasonality" if m == "builtin" else "Prophet", key="fc_model")
-    drop_last = d[2].checkbox("Drop incomplete last period", value=True, key="fc_drop")
+    drop_partial = d[2].checkbox("Drop incomplete first/last periods", value=True, key="fc_drop")
     if st.button("🔮 Generate forecast", key="fc_go"):
         freq, m = A.FREQS[freq_name]
         try:
-            ser = A.build_series(ctx.df, dcol, tcol, freq, agg, drop_last)
+            ser = A.build_series(ctx.df, dcol, tcol, freq, agg, drop_partial)
             if len(ser) < 8:
                 st.error(f"Only {len(ser)} periods of history - too little to forecast. Try a finer frequency.")
             else:
@@ -387,6 +387,8 @@ def render_forecast(ctx):
     fc = st.session_state.get("forecast")
     if not fc or fc["dataset"] != ctx.name:
         return
+    if fc["ser"].attrs.get("dropped"):
+        st.caption("Left out because the data only partly covers them: " + ", ".join(fc["ser"].attrs["dropped"]))
     bt = fc["bt"]
     if bt:
         m1, m2, m3 = st.columns(3)
