@@ -34,7 +34,7 @@ DOC_ONLY = {"rag"}  # tabs that work without a tabular dataset
 DEFAULTS = {
     "use_sample": False, "derived": {}, "history": [], "last_outcome": None, "suggestions": {},
     "kb": None, "kb_sig": None, "kb_notes": [], "rag_history": [], "copilot_history": [],
-    "cleaning": {}, "data_sigs": {},
+    "cleaning": {}, "data_sigs": {}, "confirm_clear": False,
 }
 
 
@@ -168,11 +168,17 @@ def clear_history():
     """Forget every question and answer: AI Analyst, Copilot and Documents."""
     ss = st.session_state
     ss.history, ss.last_outcome, ss.copilot_history, ss.rag_history = [], None, [], []
+    ss.confirm_clear = False
+
+
+def set_confirm_clear(show: bool):
+    st.session_state.confirm_clear = show
 
 
 def render_history(box):
     ss = st.session_state
     if not (ss.history or ss.copilot_history or ss.rag_history):
+        ss.confirm_clear = False
         return
     with box:
         st.divider()
@@ -181,7 +187,14 @@ def render_history(box):
             for o in reversed(ss.history[-8:]):
                 with st.expander(o.question[:55]):
                     st.write(agent_preview(o))
-        st.button("🗑 Clear history", on_click=clear_history)
+        if not ss.confirm_clear:
+            st.button("🗑 Clear history", on_click=set_confirm_clear, args=(True,))
+            return
+        st.warning(f"Delete all answers? AI Analyst: {len(ss.history)}, Copilot: {len(ss.copilot_history)}, "
+                   f"Documents: {len(ss.rag_history)}. This cannot be undone.")
+        yes, no = st.columns(2)
+        yes.button("Yes, delete", type="primary", on_click=clear_history)
+        no.button("Cancel", on_click=set_confirm_clear, args=(False,))
 
 
 def agent_preview(o) -> str:
