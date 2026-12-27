@@ -136,10 +136,10 @@ def show_outcome(o: agent.AnalysisOutcome):
     elif o.kind == "json":
         st.json(res)
     else:
-        st.success(_fmt(res))
+        st.success(_plain(_fmt(res)))
     if o.insights:
         st.subheader("📈 AI interpretation")
-        st.markdown(o.insights)
+        st.markdown(_plain(o.insights))
         if o.traceable and o.traceable[1]:
             hit, tot = o.traceable
             st.caption(f"Number check: {hit} of {tot} numbers quoted above appear in the computed result "
@@ -224,7 +224,7 @@ def render_rag(ctx):
                 st.error(str(exc))
     for item in reversed(st.session_state.rag_history):
         st.markdown(f"**❓ {item['q']}**")
-        st.markdown(item["a"])
+        st.markdown(_plain(item["a"]))
         if item["hits"]:
             with st.expander("📌 Retrieved passages"):
                 for c, s in item["hits"]:
@@ -501,6 +501,13 @@ def _render_period_comparison(ctx, target) -> str:
     return "\n".join(filter(None, [A.comparison_text(cmp, target, label(previous), label(current)), split]))
 
 
+def _plain(text) -> str:
+    """Streamlit reads $...$ as a maths formula and ~...~ as strikethrough: show both as written."""
+    parts = re.split(r"(```.*?```|`[^`]*`)", str(text), flags=re.S)  # odd entries are code: leave them
+    parts[::2] = [re.sub(r"(?<!\\)([$~])", r"\\\1", p) for p in parts[::2]]
+    return "".join(parts)
+
+
 def _split_views(answer: str):
     """(business, technical) parts of the AI answer; technical is empty if the model ignored the format."""
     parts = re.split(r"(?im)^[#*\s]*technical view[*:\s]*$", answer, maxsplit=1)
@@ -526,14 +533,14 @@ def render_root_cause(ctx):
         business, technical = _split_views(rc["answer"])
         if technical:
             business_tab, technical_tab = st.tabs(["💼 Business view", "🔬 Technical view"])
-            business_tab.markdown(business)
-            technical_tab.markdown(technical)
+            business_tab.markdown(_plain(business))
+            technical_tab.markdown(_plain(technical))
             with technical_tab.expander("📐 Computed evidence and method", expanded=True):
                 st.code(rc["evidence"], language=None, wrap_lines=True)
         else:
             with st.expander("📐 Computed evidence (facts used)", expanded=True):
                 st.code(rc["evidence"], language=None, wrap_lines=True)
-            st.markdown(business)
+            st.markdown(_plain(business))
         st.caption("Correlation is not causation: hypotheses need to be tested before acting on them.")
 
 
@@ -570,7 +577,7 @@ def render_relationships(ctx):
             st.rerun()
     if ctx.router.configured and st.button("🤖 Ask AI for join advice", key="j_ai"):
         try:
-            st.markdown(agent.relationship_advice(ctx.router, ctx.dfs))
+            st.markdown(_plain(agent.relationship_advice(ctx.router, ctx.dfs)))
         except LLMUnavailable as exc:
             st.error(str(exc))
 
@@ -629,7 +636,7 @@ def render_copilot(ctx):
     mine = [x for x in st.session_state.copilot_history if x.get("ds") == ctx.name]
     for item in reversed(mine[-10:]):
         with st.expander(item["q"], expanded=item is mine[-1]):
-            st.markdown(item["a"])
+            st.markdown(_plain(item["a"]))
 
 
 # ----------------------------------------------------------------------------- reports

@@ -323,7 +323,7 @@ def price_volume_mix(df, date_col, revenue, quantity, item, code, previous, curr
 def pvm_text(p: dict, revenue: str, quantity: str, item: str) -> str:
     extra = f", new/dropped items {p['new / dropped']:+.6g}" if abs(p["new / dropped"]) > 1e-9 else ""
     return (f"Price-volume-mix of the {revenue} change {p['change']:+.6g} (units={quantity}, items={item}; price = "
-            f"average {revenue} per unit, so it includes discounts): volume {p['volume']:+.6g}, "
+            f"average {revenue} per unit, so it includes discounts). All effects are amounts of {revenue}, not unit counts: volume {p['volume']:+.6g}, "
             f"mix {p['mix']:+.6g}, price {p['price']:+.6g}{extra}")
 
 

@@ -62,16 +62,28 @@ def build_text_report(name: str, df: pd.DataFrame, items: dict | None = None) ->
 
 
 # ----------------------------------------------------------------------------- pdf
+_PDF_CHARS = str.maketrans({"\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2212": "-", "\u2007": " ", "\u2009": " ",
+                            "\u202f": " ", "\u2192": "->", "\u2190": "<-", "\u2248": "~", "\u2264": "<=", "\u2265": ">=",
+                            "\u2191": "up ", "\u2193": "down ", "\u20b9": "Rs "})
+
+
+def _latin(text) -> str:
+    """The built-in PDF font lacks some characters AI models like; they would print as black boxes."""
+    return str(text).translate(_PDF_CHARS)
+
+
 def _md(text: str) -> str:
-    t = escape(str(text))
+    t = escape(_latin(text))
+    t = re.sub(r"(?m)^#{1,6}\s+(.+?)\s*$", r"**\1**", t)
     t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
+    t = re.sub(r"(?m)^[ \t]{2,}[-*]\s+", "\u00a0\u00a0\u00a0\u00a0– ", t)  # keep nested bullets indented
     t = re.sub(r"(?m)^\s*[-*]\s+", "• ", t)
     return t.replace("\n", "<br/>")
 
 
 def _table(df: pd.DataFrame, max_rows=25, max_cols=6, small=True):
     view = df.iloc[:max_rows, :max_cols]
-    cells = [[str(c)[:18] for c in view.columns]] + [[str(v)[:18] for v in row] for row in view.to_numpy()]
+    cells = [[str(c)[:18] for c in view.columns]] + [[_latin(v)[:18] for v in row] for row in view.to_numpy()]
     t = Table(cells, repeatRows=1)
     t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.25, colors.grey), ("FONTSIZE", (0, 0), (-1, -1), 8 if small else 9),
                            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EADCCB"))]))
@@ -138,7 +150,7 @@ def build_pdf_report(name: str, df: pd.DataFrame, items: dict | None = None) -> 
     if "root_cause" in items:
         rc = items["root_cause"]
         story += [Spacer(1, 12), p(f"{n}. Root-cause analysis", "Heading2"), p(f"**Problem:** {rc['issue']}"),
-                  p("Computed evidence", "Heading3"), Preformatted(rc["evidence"], S["Code"], maxLineLength=90, splitChars=" "),
+                  p("Computed evidence", "Heading3"), Preformatted(_latin(rc["evidence"]), S["Code"], maxLineLength=90, splitChars=" "),
                   p("AI interpretation (hypotheses are not proven)", "Heading3"), p(rc["answer"])]
         n += 1
     for key, title in (("copilot", "Copilot Q&A"), ("rag", "Document Q&A")):

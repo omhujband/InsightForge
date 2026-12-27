@@ -189,17 +189,19 @@ Dataset overview:
 Answer in exactly two parts. Start each part with its title alone on a line, exactly as written.
 
 **BUSINESS VIEW**
-Plain language for a business owner, no statistical terms. Short bullets under:
+Plain language for a business owner, no statistical terms. Short bullets under these sub-headings:
 **What happened** (if the numbers contradict the business problem as described, say so first)
 **Business impact** (what it means for the business, using only figures from the evidence)
 **Recommended actions** (at most 3; for each: the action, the finding it addresses, how to tell if it worked)
 
 **TECHNICAL VIEW**
-For an analyst. Short bullets under:
+For an analyst. Short bullets under these sub-headings:
 **Evidence-backed observations** (cite the numbers above), **Hypotheses** (plausible causes the data cannot prove), \\
 **What to check next**.
 
-Use only numbers that appear in the evidence; never estimate new ones. Do not present hypotheses as facts.""")
+Formatting: put each sub-heading in bold on its own line (not as a bullet), one short sentence per bullet. No tables, \\
+headings (#) or formulas. Add no currency symbol or unit that the evidence does not give.
+Use only numbers that appear in the evidence; never estimate or calculate new ones. Do not present hypotheses as facts.""")
     return evidence + "\n\n" + method_notes(evidence), answer
 
 
