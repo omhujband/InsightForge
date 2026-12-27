@@ -173,9 +173,9 @@ One question per line. No numbering, bullets or explanations.""")
     return [q for q in qs if len(q) > 8][:5]
 
 
-def root_cause(router: LLMRouter, df: pd.DataFrame, issue: str, target: str | None):
+def root_cause(router: LLMRouter, df: pd.DataFrame, issue: str, target: str | None, comparison: str = ""):
     """Returns (evidence_text, llm_answer). Evidence is computed first; the LLM must separate it from guesses."""
-    evidence = build_evidence(df, target)
+    evidence = "\n".join(filter(None, [comparison, build_evidence(df, target)]))
     answer = router.invoke(f"""You are a senior business analyst doing root-cause analysis.
 
 Business problem: {issue}

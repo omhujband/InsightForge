@@ -193,6 +193,84 @@ def outliers_iqr(s: pd.Series, k: float = 1.5):
     return q1, q3, lo, hi, (s < lo) | (s > hi)
 
 
+# ----------------------------------------------------------------------------- period comparison (root cause)
+PERIODS = {"Month": "M", "Quarter": "Q", "Year": "Y", "Week": "W"}
+
+
+def is_additive(col: str) -> bool:
+    """False for prices, rates, ratings etc., where adding up rows means nothing."""
+    return not _MEAN_RE.search(col)
+
+
+def period_label(p: pd.Period, code: str) -> str:
+    if code == "Q":
+        return f"Q{p.quarter} {p.year}"
+    return {"M": f"{p.start_time:%b %Y}", "Y": str(p.year), "W": f"week of {p.start_time:%d %b %Y}"}[code]
+
+
+def _periods_of(dates: pd.Series, code: str) -> pd.Series:
+    if dates.dt.tz is not None:
+        dates = dates.dt.tz_localize(None)
+    return dates.dt.to_period(code)
+
+
+def list_periods(df: pd.DataFrame, date_col: str, code: str):
+    """(every period from first to last date, the set only partly covered by the data)."""
+    dates = as_datetime(df, date_col).dropna()
+    if dates.empty:
+        return [], set()
+    keys = _periods_of(dates, code)
+    return list(pd.period_range(keys.min(), keys.max())), set(incomplete_periods(dates, code))
+
+
+def compare_periods(df, date_col, target, code, previous, current, max_groups=50) -> dict:
+    """Split the change in a metric's total between two periods by every category-like column."""
+    roles = infer_roles(df)
+    dates = as_datetime(df, date_col)
+    values = pd.to_numeric(df[target], errors="coerce")
+    ok = dates.notna() & values.notna()
+    keys, values = _periods_of(dates[ok], code), values[ok]
+    before, after = keys == previous, keys == current
+    prev_total, cur_total = float(values[before].sum()), float(values[after].sum())
+    change = cur_total - prev_total
+    found = []
+    for dim, role in roles.items():
+        if dim == target or role not in ("categorical", "text") or not 2 <= df[dim].nunique() <= max_groups:
+            continue
+        g = df.loc[ok, dim].astype(object).where(df.loc[ok, dim].notna(), "(missing)").astype(str)
+        t = pd.DataFrame({"previous": values[before].groupby(g[before]).sum(),
+                          "current": values[after].groupby(g[after]).sum()}).fillna(0.0)
+        if t.empty:
+            continue
+        t["change"] = t["current"] - t["previous"]
+        t["change %"] = (t["change"] / t["previous"].abs().where(t["previous"] != 0) * 100).round(1)
+        t["share of total change %"] = (t["change"] / change * 100).round(1) if abs(change) > 1e-9 else float("nan")
+        # how far the change is from every group moving in proportion to its earlier size
+        expected = t["previous"] * change / prev_total if prev_total else 0
+        score = float((t["change"] - expected).abs().sum())
+        t = t.sort_values("change", ascending=change < 0)  # biggest drivers of the movement first
+        found.append((score, dim, t.rename_axis(dim).reset_index()))
+    found.sort(key=lambda x: -x[0])
+    return {"previous": prev_total, "current": cur_total, "change": change,
+            "pct": change / abs(prev_total) * 100 if prev_total else None,
+            "rows": (int(before.sum()), int(after.sum())), "skipped": int((~ok).sum()),
+            "tables": [(dim, t) for _, dim, t in found]}
+
+
+def comparison_text(cmp: dict, target: str, prev_label: str, cur_label: str) -> str:
+    """Plain-text facts from compare_periods, for the AI prompt and reports."""
+    pct = "" if cmp["pct"] is None else f", {cmp['pct']:+.1f}%"
+    out = [f"Period comparison, total {target}: {prev_label}={cmp['previous']:.6g} ({cmp['rows'][0]} rows) -> "
+           f"{cur_label}={cmp['current']:.6g} ({cmp['rows'][1]} rows), change {cmp['change']:+.6g}{pct}"]
+    for dim, t in cmp["tables"][:4]:
+        parts = [f"{r[0]} {r[3]:+.6g}" for r in t.head(3).itertuples(index=False, name=None)]
+        worst = t.iloc[-1]
+        if len(t) > 3 and worst["change"] * cmp["change"] < 0:
+            parts.append(f"offset by {worst[dim]} {worst['change']:+.6g}")
+        out.append(f"  Change by {dim}: " + ", ".join(parts))
+    return "\n".join(out)
+
+
 def build_evidence(df: pd.DataFrame, target: str | None = None) -> str:
     """Computed facts that ground root-cause analysis (no LLM involved)."""
     roles = infer_roles(df)

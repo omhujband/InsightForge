@@ -35,7 +35,7 @@ def _fmt(v):
 # ----------------------------------------------------------------------------- column types
 def render_column_types(name, raw, df):
     saved = st.session_state.column_types.get(name, {})
-    with st.expander("🏷 Column types (fix a wrong guess)"):
+    with st.expander("Column types (fix a wrong guess)"):
         a, b = st.columns(2)
         col = a.selectbox("Column", list(raw.columns), key=f"type_col_{name}")
         options = ["Auto", *A.TYPE_ROLES]
@@ -415,16 +415,62 @@ def render_forecast(ctx):
 
 
 # ----------------------------------------------------------------------------- root cause
+def _render_period_comparison(ctx, target) -> str:
+    """'What changed' section: computed without AI. Returns the same facts as text."""
+    st.subheader("📉 What changed between two periods")
+    dates = [c for c, r in A.infer_roles(ctx.df).items() if r == "datetime"]
+    if not dates or not target:
+        st.info("This comparison needs a date column and a numeric metric.")
+        return ""
+    if not A.is_additive(target):
+        st.info(f"`{target}` can't be added up across rows. Choose a total such as sales, revenue or quantity.")
+        return ""
+    a, b = st.columns(2)
+    dcol = a.selectbox("Date column", dates, key=f"cmp_date_{ctx.name}")
+    code = A.PERIODS[b.selectbox("Compare by", list(A.PERIODS), key="cmp_by")]
+    periods, partial = A.list_periods(ctx.df, dcol, code)
+    if len(periods) < 2:
+        st.info("The data covers only one such period. Choose a shorter one.")
+        return ""
+    full = [p for p in periods if p not in partial]
+    before, now = full[-2:] if len(full) >= 2 else periods[-2:]
+    label = lambda p: A.period_label(p, code) + (" (partial)" if p in partial else "")
+    key = f"{ctx.name}_{dcol}_{code}"
+    c, d = st.columns(2)
+    previous = c.selectbox("From", periods, index=periods.index(before), format_func=label, key=f"cmp_from_{key}")
+    current = d.selectbox("To", periods, index=periods.index(now), format_func=label, key=f"cmp_to_{key}")
+    if previous == current:
+        st.info("Choose two different periods.")
+        return ""
+    if {previous, current} & partial:
+        st.warning("A partial period is selected, so part of the change may be missing data rather than real.")
+    cmp = A.compare_periods(ctx.df, dcol, target, code, previous, current)
+    m1, m2, m3 = st.columns(3)
+    m1.metric(label(previous), f"{cmp['previous']:,.6g}")
+    m2.metric(label(current), f"{cmp['current']:,.6g}")
+    m3.metric("Change", f"{cmp['change']:+,.6g}", None if cmp["pct"] is None else f"{cmp['pct']:+.1f}%")
+    if cmp["skipped"]:
+        st.caption(f"{cmp['skipped']:,} row(s) without a date or {target} value are not counted.")
+    if not cmp["tables"]:
+        st.info("No category column (2 to 50 different values) to break the change down by.")
+    for i, (dim, table) in enumerate(cmp["tables"]):
+        with st.expander(f"By {dim}", expanded=i == 0):
+            st.dataframe(table, width="stretch", hide_index=True)
+    if cmp["tables"]:
+        st.caption("Most uneven breakdown first. Each table adds up to the same total change, so don't add tables "
+                   "together. A share above 100% means other groups moved the opposite way.")
+    return A.comparison_text(cmp, target, label(previous), label(current))
+
+
 def render_root_cause(ctx):
-    if not _need_llm(ctx):
-        return
     nums = [c for c, r in A.infer_roles(ctx.df).items() if r == "numeric"]
     issue = st.text_input("Describe the business problem", placeholder="Revenue dropped in recent months", key="rc_issue")
     target = st.selectbox("Metric to investigate", nums or [None], key="rc_target")
-    if st.button("🔎 Analyze root cause", key="rc_go") and issue.strip():
+    comparison = _render_period_comparison(ctx, target)
+    if _need_llm(ctx) and st.button("🔎 Analyze root cause", key="rc_go") and issue.strip():
         with st.spinner("Computing evidence and analyzing…"):
             try:
-                ev, ans = agent.root_cause(ctx.router, ctx.df, issue.strip(), target)
+                ev, ans = agent.root_cause(ctx.router, ctx.df, issue.strip(), target, comparison)
                 st.session_state.root_cause = {"dataset": ctx.name, "issue": issue.strip(), "evidence": ev, "answer": ans}
             except LLMUnavailable as exc:
                 st.error(str(exc))
