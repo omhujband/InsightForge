@@ -416,7 +416,7 @@ def render_forecast(ctx):
 
 
 # ----------------------------------------------------------------------------- root cause
-def _render_price_volume_mix(ctx, dcol, target, code, previous, current) -> str:
+def _render_price_volume_mix(ctx, dcol, target, code, previous, current, labels) -> str:
     """Why a revenue total moved: more units, different products, or different prices."""
     st.markdown("**⚖️ Price, volume and product mix**")
     if A.is_quantity(target):
@@ -445,6 +445,8 @@ def _render_price_volume_mix(ctx, dcol, target, code, previous, current) -> str:
         effects.append(("New / dropped", "new / dropped"))
     for col, (label, k) in zip(st.columns(len(effects)), effects):
         col.metric(label, f"{p[k]:+,.0f}")
+    st.plotly_chart(charts.waterfall([e[0] for e in effects], [p[e[1]] for e in effects], p["previous"],
+                                     p["previous"] + p["change"], *labels), width="stretch", key="pvm_waterfall")
     st.caption(f"Adds up to {p['change']:+,.0f}. Volume: more or fewer units. Mix: a shift towards dearer or cheaper "
                f"items. Price: change in average {target} per unit of each {item}, discounts included."
                + (f" {p['skipped']:,} row(s) with missing values are not counted." if p["skipped"] else ""))
@@ -491,13 +493,18 @@ def _render_period_comparison(ctx, target) -> str:
         st.caption(f"{cmp['skipped']:,} row(s) without a date or {target} value are not counted.")
     if not cmp["tables"]:
         st.info("No category column (2 to 50 different values) to break the change down by.")
+    if cmp["tables"]:
+        tables = dict(cmp["tables"])
+        dim = st.selectbox("Waterfall: change by", list(tables), key=f"wf_dim_{ctx.name}")
+        st.plotly_chart(charts.waterfall(tables[dim][dim], tables[dim]["change"], cmp["previous"], cmp["current"],
+                                         label(previous), label(current)), width="stretch", key="dim_waterfall")
     for i, (dim, table) in enumerate(cmp["tables"]):
         with st.expander(f"By {dim}", expanded=i == 0):
             st.dataframe(table, width="stretch", hide_index=True)
     if cmp["tables"]:
         st.caption("Most uneven breakdown first. Each table adds up to the same total change, so don't add tables "
                    "together. A share above 100% means other groups moved the opposite way.")
-    split = _render_price_volume_mix(ctx, dcol, target, code, previous, current)
+    split = _render_price_volume_mix(ctx, dcol, target, code, previous, current, (label(previous), label(current)))
     return "\n".join(filter(None, [A.comparison_text(cmp, target, label(previous), label(current)), split]))
 
 

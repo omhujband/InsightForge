@@ -317,7 +317,7 @@ def price_volume_mix(df, date_col, revenue, quantity, item, code, previous, curr
     out["total change"] = t["r1"] - t["r0"]
     out = out.sort_values("total change", key=abs, ascending=False)
     return {**{k: float(out[k].sum()) for k in effects}, "change": float(out["total change"].sum()),
-            "skipped": int((~ok).sum()), "table": out.round(2).rename_axis(item).reset_index()}
+            "previous": float(t["r0"].sum()), "skipped": int((~ok).sum()), "table": out.round(2).rename_axis(item).reset_index()}
 
 
 def pvm_text(p: dict, revenue: str, quantity: str, item: str) -> str:

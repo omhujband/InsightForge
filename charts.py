@@ -19,6 +19,26 @@ def register_template() -> None:
     pio.templates[TEMPLATE] = t
 
 
+def waterfall(labels, changes, start, end, start_label, end_label, max_bars=8):
+    """Bridge from one total to another. Keeps the largest movers and groups the rest as 'Other'."""
+    register_template()
+    steps = [(str(k), float(x)) for k, x in zip(labels, changes)]
+    if len(steps) > max_bars:
+        keep = set(sorted(range(len(steps)), key=lambda i: -abs(steps[i][1]))[:max_bars])
+        rest = sum(x for i, (_, x) in enumerate(steps) if i not in keep)
+        steps = [s for i, s in enumerate(steps) if i in keep] + [(f"Other ({len(steps) - max_bars})", rest)]
+    x = list(range(len(steps) + 2))  # numeric positions, so equal-looking names are never merged
+    fig = go.Figure(go.Waterfall(
+        x=x, y=[start, *(s[1] for s in steps), end], measure=["absolute", *["relative"] * len(steps), "total"],
+        text=[f"{start:,.6g}", *(f"{s[1]:+,.6g}" for s in steps), f"{end:,.6g}"], textposition="outside",
+        hovertext=[start_label, *(s[0] for s in steps), end_label], hovertemplate="%{hovertext}: %{text}<extra></extra>",
+        increasing={"marker": {"color": "#78866B"}}, decreasing={"marker": {"color": "#A6533C"}},
+        totals={"marker": {"color": "#D7B98F"}}, connector={"line": {"color": "#8F6B55", "width": 1}}))
+    fig.update_layout(template=TEMPLATE, showlegend=False, margin={"t": 30})
+    fig.update_xaxes(tickvals=x, ticktext=[start_label, *(s[0] for s in steps), end_label])
+    return fig
+
+
 def auto_chart(df: pd.DataFrame):
     """Pick a sensible chart from the result's shape (no LLM guess). None if not chartable."""
     if not isinstance(df, pd.DataFrame) or df.empty or df.shape[1] < 1:
