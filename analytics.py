@@ -271,6 +271,62 @@ def comparison_text(cmp: dict, target: str, prev_label: str, cur_label: str) -> 
     return "\n".join(out)
 
 
+# ----------------------------------------------------------------------------- price / volume / mix
+_QTY_RE = re.compile(r"qty|quantit|units|volume|pieces|^unit$", re.I)
+_ITEM_RES = (re.compile(r"product|item|sku", re.I), re.compile(r"categor", re.I))
+
+
+def is_quantity(col: str) -> bool:
+    return bool(_QTY_RE.search(col)) and is_additive(col)
+
+
+def item_columns(df: pd.DataFrame, max_items=500) -> list[str]:
+    """Columns that can name what was sold, most product-like first."""
+    cols = [c for c, r in infer_roles(df).items() if r in ("categorical", "text") and 2 <= df[c].nunique() <= max_items]
+    return sorted(cols, key=lambda c: next((i for i, rx in enumerate(_ITEM_RES) if rx.search(c)), len(_ITEM_RES)))
+
+
+def price_volume_mix(df, date_col, revenue, quantity, item, code, previous, current) -> dict | None:
+    """Split a revenue change into price, volume and mix. Price = average revenue per unit of each item.
+    The effects add up exactly to the change. None if no item was sold in both periods."""
+    dates = as_datetime(df, date_col)
+    r, q = (pd.to_numeric(df[c], errors="coerce") for c in (revenue, quantity))
+    ok = dates.notna() & r.notna() & q.notna()
+    keys = _periods_of(dates[ok], code)
+    names = df.loc[ok, item].astype(object).where(df.loc[ok, item].notna(), "(missing)").astype(str)
+
+    def totals(period):
+        m = keys == period
+        return pd.DataFrame({"r": r[ok][m], "q": q[ok][m]}).groupby(names[m]).sum()
+
+    t = totals(previous).join(totals(current), how="outer", lsuffix="0", rsuffix="1").fillna(0.0)
+    both = (t["q0"] > 0) & (t["q1"] > 0)  # only these have a price in both periods
+    if not both.any():
+        return None
+    c = t[both]
+    p0, p1 = c["r0"] / c["q0"], c["r1"] / c["q1"]
+    s0, s1 = c["q0"] / c["q0"].sum(), c["q1"] / c["q1"].sum()
+    Q0, Q1 = c["q0"].sum(), c["q1"].sum()
+    out = pd.DataFrame({"units before": t["q0"], "units after": t["q1"],
+                        "price before": t["r0"] / t["q0"].where(t["q0"] > 0),
+                        "price after": t["r1"] / t["q1"].where(t["q1"] > 0),
+                        "volume": s0 * (Q1 - Q0) * p0, "mix": (s1 - s0) * Q1 * p0, "price": c["q1"] * (p1 - p0),
+                        "new / dropped": (t["r1"] - t["r0"]).where(~both)}).reindex(t.index)
+    effects = ["volume", "mix", "price", "new / dropped"]
+    out[effects] = out[effects].fillna(0.0)
+    out["total change"] = t["r1"] - t["r0"]
+    out = out.sort_values("total change", key=abs, ascending=False)
+    return {**{k: float(out[k].sum()) for k in effects}, "change": float(out["total change"].sum()),
+            "skipped": int((~ok).sum()), "table": out.round(2).rename_axis(item).reset_index()}
+
+
+def pvm_text(p: dict, revenue: str, quantity: str, item: str) -> str:
+    extra = f", new/dropped items {p['new / dropped']:+.6g}" if abs(p["new / dropped"]) > 1e-9 else ""
+    return (f"Price-volume-mix of the {revenue} change {p['change']:+.6g} (units={quantity}, items={item}; price = "
+            f"average {revenue} per unit, so it includes discounts): volume {p['volume']:+.6g}, "
+            f"mix {p['mix']:+.6g}, price {p['price']:+.6g}{extra}")
+
+
 def build_evidence(df: pd.DataFrame, target: str | None = None) -> str:
     """Computed facts that ground root-cause analysis (no LLM involved)."""
     roles = infer_roles(df)

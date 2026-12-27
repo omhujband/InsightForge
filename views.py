@@ -415,6 +415,43 @@ def render_forecast(ctx):
 
 
 # ----------------------------------------------------------------------------- root cause
+def _render_price_volume_mix(ctx, dcol, target, code, previous, current) -> str:
+    """Why a revenue total moved: more units, different products, or different prices."""
+    st.markdown("**⚖️ Price, volume and product mix**")
+    if A.is_quantity(target):
+        st.info("Choose a money metric such as revenue or sales to split its change.")
+        return ""
+    nums = [c for c, r in A.infer_roles(ctx.df).items() if r == "numeric" and c != target and A.is_additive(c)]
+    items = A.item_columns(ctx.df)
+    if not nums or not items:
+        st.info("This split needs a quantity column and a product-like column.")
+        return ""
+    a, b = st.columns(2)
+    guess = next((c for c in nums if A.is_quantity(c)), None)
+    options = ["None", *nums]
+    qty = a.selectbox("Quantity column", options, index=options.index(guess) if guess else 0,
+                      key=f"pvm_qty_{ctx.name}")
+    item = b.selectbox("Product column", items, key=f"pvm_item_{ctx.name}")
+    if qty == "None":
+        st.info("Choose the column that holds the number of units sold.")
+        return ""
+    p = A.price_volume_mix(ctx.df, dcol, target, qty, item, code, previous, current)
+    if p is None:
+        st.info(f"No {item} was sold in both periods, so prices can't be compared.")
+        return ""
+    effects = [("Volume", "volume"), ("Mix", "mix"), ("Price", "price")]
+    if abs(p["new / dropped"]) > 1e-9:
+        effects.append(("New / dropped", "new / dropped"))
+    for col, (label, k) in zip(st.columns(len(effects)), effects):
+        col.metric(label, f"{p[k]:+,.0f}")
+    st.caption(f"Adds up to {p['change']:+,.0f}. Volume: more or fewer units. Mix: a shift towards dearer or cheaper "
+               f"items. Price: change in average {target} per unit of each {item}, discounts included."
+               + (f" {p['skipped']:,} row(s) with missing values are not counted." if p["skipped"] else ""))
+    with st.expander(f"Effects by {item}"):
+        st.dataframe(p["table"], width="stretch", hide_index=True)
+    return A.pvm_text(p, target, qty, item)
+
+
 def _render_period_comparison(ctx, target) -> str:
     """'What changed' section: computed without AI. Returns the same facts as text."""
     st.subheader("📉 What changed between two periods")
@@ -459,7 +496,8 @@ def _render_period_comparison(ctx, target) -> str:
     if cmp["tables"]:
         st.caption("Most uneven breakdown first. Each table adds up to the same total change, so don't add tables "
                    "together. A share above 100% means other groups moved the opposite way.")
-    return A.comparison_text(cmp, target, label(previous), label(current))
+    split = _render_price_volume_mix(ctx, dcol, target, code, previous, current)
+    return "\n".join(filter(None, [A.comparison_text(cmp, target, label(previous), label(current)), split]))
 
 
 def render_root_cause(ctx):
