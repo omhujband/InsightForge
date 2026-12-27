@@ -327,6 +327,18 @@ def pvm_text(p: dict, revenue: str, quantity: str, item: str) -> str:
             f"mix {p['mix']:+.6g}, price {p['price']:+.6g}{extra}")
 
 
+def method_notes(evidence: str) -> str:
+    """How the numbers in this evidence were calculated (written by code, not by the AI)."""
+    notes = [("Period comparison", "Period comparison: metric summed per period and per category; change = later - earlier."),
+             ("Price-volume-mix", "Price-volume-mix: per item, price = revenue / units. Volume = change in units at the "
+              "old average price; mix = shift between items at old prices; price = change in each item's price x new "
+              "units. Items sold in only one period are listed separately."),
+             ("correlations", "Correlations: Pearson, between -1 and 1, computed row by row; not proof of cause."),
+             ("lowest mean", "Category figures: average per row for each group (n = rows), over all the data."),
+             ("complete months", "Trend: monthly sums; partly covered months are left out.")]
+    return "\n".join(["Method:"] + [f"  {text}" for key, text in notes if key in evidence])
+
+
 def build_evidence(df: pd.DataFrame, target: str | None = None) -> str:
     """Computed facts that ground root-cause analysis (no LLM involved)."""
     roles = infer_roles(df)

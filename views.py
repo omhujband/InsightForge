@@ -1,6 +1,7 @@
 """Streamlit tab renderers. Each takes a context (router, df, name, dfs, docs, embedder)."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -500,6 +501,14 @@ def _render_period_comparison(ctx, target) -> str:
     return "\n".join(filter(None, [A.comparison_text(cmp, target, label(previous), label(current)), split]))
 
 
+def _split_views(answer: str):
+    """(business, technical) parts of the AI answer; technical is empty if the model ignored the format."""
+    parts = re.split(r"(?im)^[#*\s]*technical view[*:\s]*$", answer, maxsplit=1)
+    business = re.sub(r"(?im)^[#*\s]*business view[*:\s]*$", "", parts[0]).strip()
+    technical = parts[1].strip() if len(parts) == 2 else ""
+    return (business, technical) if business and technical else (answer, "")
+
+
 def render_root_cause(ctx):
     nums = [c for c, r in A.infer_roles(ctx.df).items() if r == "numeric"]
     issue = st.text_input("Describe the business problem", placeholder="Revenue dropped in recent months", key="rc_issue")
@@ -514,9 +523,17 @@ def render_root_cause(ctx):
                 st.error(str(exc))
     rc = st.session_state.get("root_cause")
     if rc and rc["dataset"] == ctx.name:
-        with st.expander("📐 Computed evidence (facts used)", expanded=True):
-            st.text(rc["evidence"])
-        st.markdown(rc["answer"])
+        business, technical = _split_views(rc["answer"])
+        if technical:
+            business_tab, technical_tab = st.tabs(["💼 Business view", "🔬 Technical view"])
+            business_tab.markdown(business)
+            technical_tab.markdown(technical)
+            with technical_tab.expander("📐 Computed evidence and method", expanded=True):
+                st.code(rc["evidence"], language=None, wrap_lines=True)
+        else:
+            with st.expander("📐 Computed evidence (facts used)", expanded=True):
+                st.code(rc["evidence"], language=None, wrap_lines=True)
+            st.markdown(business)
         st.caption("Correlation is not causation: hypotheses need to be tested before acting on them.")
 
 

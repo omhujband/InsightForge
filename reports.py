@@ -138,7 +138,7 @@ def build_pdf_report(name: str, df: pd.DataFrame, items: dict | None = None) -> 
     if "root_cause" in items:
         rc = items["root_cause"]
         story += [Spacer(1, 12), p(f"{n}. Root-cause analysis", "Heading2"), p(f"**Problem:** {rc['issue']}"),
-                  p("Computed evidence", "Heading3"), Preformatted(rc["evidence"], S["Code"]),
+                  p("Computed evidence", "Heading3"), Preformatted(rc["evidence"], S["Code"], maxLineLength=90, splitChars=" "),
                   p("AI interpretation (hypotheses are not proven)", "Heading3"), p(rc["answer"])]
         n += 1
     for key, title in (("copilot", "Copilot Q&A"), ("rag", "Document Q&A")):

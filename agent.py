@@ -17,7 +17,7 @@ from langgraph.graph import END, StateGraph
 
 import config
 import sandbox
-from analytics import build_evidence, dataset_brief, find_relationships
+from analytics import build_evidence, dataset_brief, find_relationships, method_notes
 from evaluation import traceability
 from llm import LLMRouter, extract_code
 
@@ -186,10 +186,21 @@ Computed evidence from the data (these numbers are facts):
 Dataset overview:
 {dataset_brief(df, sample_rows=3)}
 
-Write max 6 short bullets, grouped under:
-**Evidence-backed observations** (cite the numbers above), **Hypotheses** (plausible causes the data cannot prove), \
-**What to check next**. Do not present hypotheses as facts.""")
-    return evidence, answer
+Answer in exactly two parts. Start each part with its title alone on a line, exactly as written.
+
+**BUSINESS VIEW**
+Plain language for a business owner, no statistical terms. Short bullets under:
+**What happened** (if the numbers contradict the business problem as described, say so first)
+**Business impact** (what it means for the business, using only figures from the evidence)
+**Recommended actions** (at most 3; for each: the action, the finding it addresses, how to tell if it worked)
+
+**TECHNICAL VIEW**
+For an analyst. Short bullets under:
+**Evidence-backed observations** (cite the numbers above), **Hypotheses** (plausible causes the data cannot prove), \\
+**What to check next**.
+
+Use only numbers that appear in the evidence; never estimate new ones. Do not present hypotheses as facts.""")
+    return evidence + "\n\n" + method_notes(evidence), answer
 
 
 def copilot_answer(router: LLMRouter, df: pd.DataFrame, question: str) -> str:
