@@ -48,6 +48,9 @@ def build_text_report(name: str, df: pd.DataFrame, items: dict | None = None) ->
         if fc["bt"]:
             imp = fc["bt"]["improvement_vs_naive_pct"]
             L.append(f"Backtest MAE={fc['bt']['mae']:,.1f}" + ("" if imp is None else f"; vs naive: {imp:+.0f}%"))
+        checks = fc["checks"]
+        L.append(f"Reliability: {checks['rating']}")
+        L += [f"- {x}" for x in checks["reasons"] + checks["notes"]]
     if "cleaning" in items:
         L += ["", "=== DATA CLEANING LOG"] + [f"- {x}" for x in items["cleaning"]]
     if "sql" in items:
@@ -129,6 +132,9 @@ def build_pdf_report(name: str, df: pd.DataFrame, items: dict | None = None) -> 
         fc = items["forecast"]
         story += [PageBreak(), p(f"{n}. Forecast", "Heading2"),
                   p(f"Target: {fc['target']} | frequency: {fc['freq']} | horizon: {fc['horizon']} periods | model: {fc['model']}")]
+        checks = fc["checks"]
+        story.append(p(f"**Reliability: {checks['rating']}**"))
+        story += [p(f"- {x}") for x in checks["reasons"] + checks["notes"]]
         bt = fc["bt"]
         if bt:
             imp = bt["improvement_vs_naive_pct"]

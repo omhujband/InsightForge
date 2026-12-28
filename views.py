@@ -385,7 +385,8 @@ def render_forecast(ctx):
                 used = fdf.attrs["model"]
                 label = A.MODELS[used] + (" (chosen automatically)" if model == "auto" else "")
                 st.session_state.forecast = {"ser": ser, "fdf": fdf, "bt": bt, "target": tcol, "model": label, "used": used,
-                                             "dataset": ctx.name, "freq": freq_name, "horizon": horizon}
+                                             "dataset": ctx.name, "freq": freq_name, "horizon": horizon,
+                                             "checks": A.forecast_checks(ser, horizon, m, bt)}
         except Exception as exc:
             st.error(f"Forecast failed: {exc}")
     fc = st.session_state.get("forecast")
@@ -396,6 +397,11 @@ def render_forecast(ctx):
     st.markdown(f"**Model used:** {fc['model']}")
     if not A.smoothing_available():
         st.caption("Exponential smoothing is not installed. Run `pip install -r requirements.txt` and restart.")
+    checks = fc["checks"]
+    box = {"High": st.success, "Medium": st.warning, "Low": st.error}[checks["rating"]]
+    box(f"**Reliability: {checks['rating']}**\n\n" + "\n".join(f"- {x}" for x in checks["reasons"]))
+    for note in checks["notes"]:
+        st.caption("⚠️ " + note)
     bt = fc["bt"]
     if bt:
         m1, m2, m3 = st.columns(3)
@@ -406,11 +412,8 @@ def render_forecast(ctx):
         m3.metric("vs. naive 'repeat last value'", "n/a" if imp is None else f"{imp:+.0f}%",
                   help="Positive = more accurate than the simplest possible forecast.")
         if fc["used"] == "naive":
-            st.warning("The forecast just repeats the last value, shown as a flat line."
+            st.info("The forecast just repeats the last value, shown as a flat line."
                        + (" No other model did better on held-out data." if "chosen" in fc["model"] else ""))
-        elif imp is not None and imp <= 0:
-            st.warning("This model does not beat a naive baseline on held-out data - treat the forecast as unreliable. "
-                       "Try a coarser frequency (weekly/monthly).")
     if bt:
         with st.expander("Model comparison"):
             table = pd.DataFrame([{"Model": A.MODELS[k], "MAE": round(x["mae"], 2),

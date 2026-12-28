@@ -536,6 +536,7 @@ def build_series(df, date_col, target_col, freq, agg="sum", drop_partial=True) -
         raise ValueError("No valid (date, value) rows to forecast from.")
     r = d.set_index("ds")["y"].sort_index().resample(freq)
     ser = r.sum() if agg == "sum" else r.mean().interpolate()
+    no_rows = r.count()
     partial = incomplete_periods(d["ds"], freq) if drop_partial else []
     if partial:
         idx = ser.index.tz_localize(None) if ser.index.tz is not None else ser.index
@@ -544,6 +545,7 @@ def build_series(df, date_col, target_col, freq, agg="sum", drop_partial=True) -
             ser = ser[keep]
             ser.attrs["dropped"] = [f"{p.start_time:%b %Y}" if freq == "MS" else f"week of {p.start_time:%d %b %Y}"
                                     for p in partial]
+    ser.attrs["empty"] = int((no_rows.reindex(ser.index) == 0).sum())
     return ser
 
 
@@ -678,6 +680,7 @@ def _score_models(ser: pd.Series, k: int, freq: str, m: int):
     for key, e in errors.items():
         flat = e.ravel()
         scores[key] = {"mae": float(flat.mean()), "worst_mae": float(e.mean(axis=1).max()),
+                       "scale": float(np.abs(actual).mean()),  # size of a normal period, to put errors in context
                        "mape_pct": float(np.mean(flat[nz] / np.abs(actual[nz])) * 100) if nz.any() else None,
                        "beats_naive": int((e.mean(axis=1) < errors["naive"].mean(axis=1) - 1e-9).sum())}
     return scores, len(origins)
@@ -704,6 +707,69 @@ def forecast(ser: pd.Series, horizon: int, freq: str, m: int, model: str = "auto
     bt = None
     if used in scores:
         mae, nmae = scores[used]["mae"], scores["naive"]["mae"]
-        bt = {"holdout_periods": k, "windows": windows, "mae": mae, "naive_mae": nmae, "mape_pct": scores[used]["mape_pct"],
+        bt = {"holdout_periods": k, "windows": windows, "scale": scores[used]["scale"],
+              "worst_mae": scores[used]["worst_mae"], "mae": mae, "naive_mae": nmae, "mape_pct": scores[used]["mape_pct"],
               "improvement_vs_naive_pct": (1 - mae / nmae) * 100 if nmae > 0 else None, "scores": scores}
     return fdf, bt
+
+
+def unusual_points(ser: pd.Series, m: int) -> list:
+    """Dates far from their neighbours, judged after removing trend and (with two full seasons) the season."""
+    n = len(ser)
+    if n < 12:  # too few points to know what is normal
+        return []
+    y = ser.to_numpy(dtype=float)
+    t = np.arange(n)
+    x = pd.Series(y - np.polyval(np.polyfit(t, y, 1), t))
+    if m > 1 and n >= 2 * m:
+        x -= x.groupby(t % m).transform("median")
+    gap = (x - x.rolling(7, center=True, min_periods=3).median()).abs()
+    spread = 1.4826 * x.diff().abs().median() / np.sqrt(2)  # usual noise from one period to the next
+    far = (gap > 4.5 * spread) & (gap > 0.15 * np.abs(y).mean())  # unusual and large enough to matter
+    return list(ser.index[far.to_numpy()])
+
+
+def forecast_checks(ser: pd.Series, horizon: int, m: int, bt: dict | None) -> dict:
+    """Data warnings and a High / Medium / Low reliability rating with its reasons, in plain language."""
+    n, notes, low, medium = len(ser), [], [], []
+    empty = ser.attrs.get("empty", 0)
+    if m > 1 and n < 2 * m:
+        notes.append(f"Short history: {n} periods is less than two full seasons ({2 * m}), so repeating "
+                     "patterns cannot be learned reliably.")
+    if empty:
+        notes.append(f"Gaps: {empty} of {n} periods have no data (counted as zero when summing, "
+                     "filled in when averaging).")
+    spikes = unusual_points(ser, m)
+    if spikes:
+        shown = ", ".join(f"{d:%d %b %Y}" for d in spikes[-3:])
+        notes.append(f"Unusual values: {len(spikes)} period(s) stand far from their neighbours (latest: {shown}). "
+                     "Check whether they are real events or data errors.")
+
+    if horizon > n / 2:
+        low.append(f"You are forecasting {horizon} periods from only {n} periods of history.")
+    elif horizon > n / 3:
+        medium.append(f"{horizon} periods ahead is far compared with {n} periods of history.")
+    if empty > 0.2 * n:
+        low.append("More than a fifth of the periods have no data.")
+    elif empty > 0.05 * n:
+        medium.append("Several periods have no data.")
+    if spikes:
+        medium.append("Unusual values may distort the forecast.")
+    if not bt or bt["windows"] < 3:
+        low.append("There is not enough history to test the forecast properly.")
+    else:
+        scale = bt["scale"]
+        miss = bt["mae"] / scale if scale else float(bt["mae"] > 0)
+        worst = bt["worst_mae"] / scale if scale else float(bt["worst_mae"] > 0)
+        text = f"In past tests the forecast was typically off by {miss:.0%} of a normal period."
+        (low if miss > 0.25 else medium if miss > 0.10 else notes if worst > 0.20 else []).append(text)
+        if worst > 0.20 and miss <= 0.25:
+            medium.append(f"In the worst test it was off by {worst:.0%}.")
+        imp = bt["improvement_vs_naive_pct"]
+        if miss > 0.10 and imp is not None and imp < 5:
+            (low if miss > 0.25 else medium).append("It is hardly better than just repeating the last value.")
+    rating = "Low" if low else "Medium" if medium else "High"
+    reasons = low + medium
+    if not reasons:
+        reasons = [f"Past tests were close: typically off by {bt['mae'] / bt['scale'] if bt['scale'] else 0:.0%}."]
+    return {"rating": rating, "reasons": reasons, "notes": notes}
