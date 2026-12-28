@@ -36,7 +36,7 @@ def _fmt(v):
 # ----------------------------------------------------------------------------- column types
 def render_column_types(name, raw, df):
     saved = st.session_state.column_types.get(name, {})
-    with st.expander("Column types (fix a wrong guess)"):
+    with st.expander("🏷 Column types (fix a wrong guess)"):
         a, b = st.columns(2)
         col = a.selectbox("Column", list(raw.columns), key=f"type_col_{name}")
         options = ["Auto", *A.TYPE_ROLES]
@@ -129,10 +129,11 @@ def show_outcome(o: agent.AnalysisOutcome):
         st.dataframe(res.head(200), width="stretch")
         if o.truncated:
             st.caption("Result truncated to the first 1,000 rows.")
-        st.download_button("⬇ Download result CSV", res.to_csv(index=False), "analysis_result.csv", "text/csv")
+        st.download_button("⬇ Download result CSV", res.to_csv(index=False), "analysis_result.csv", "text/csv",
+                           key=f"csv_{o.timestamp}")
         fig = charts.auto_chart(res)
         if fig is not None:
-            st.plotly_chart(fig, width="stretch")
+            st.plotly_chart(fig, width="stretch", key=f"fig_{o.timestamp}")
     elif o.kind == "json":
         st.json(res)
     else:
@@ -153,46 +154,50 @@ def _run(ctx, question: str, context: str = ""):
         except LLMUnavailable as exc:
             status.update(label="AI model unavailable", state="error")
             st.error(str(exc))
-            return
+            return None
         status.update(label="Done" if o.ok else "Failed", state="complete" if o.ok else "error")
-    st.session_state.last_outcome = o
     st.session_state.history.append(o)
+    return o
+
+
+def _chat_context(turns, last=3) -> str:
+    """What the AI is told about the conversation: the latest successful turns."""
+    return "\n\n".join(f"Question: {o.question}\nCode:\n{o.code[:800]}\nResult:\n{agent.result_to_text(o.result, 600)}"
+                       for o in [t for t in turns if t.ok][-last:])
 
 
 def render_ai_analyst(ctx):
     if not _need_llm(ctx):
         return
+    turns = [o for o in st.session_state.history if o.dataset == ctx.name]
     sugg = st.session_state.suggestions
-    head, btn = st.columns([5, 1])
-    head.subheader("💡 Suggested questions")
-    if btn.button("🔄 Refresh", key="refresh_sugg") or ctx.name not in sugg:
-        try:
-            sugg[ctx.name] = agent.suggest_questions(ctx.router, ctx.df)
-        except LLMUnavailable as exc:
-            sugg[ctx.name] = []
-            st.warning(f"Could not generate suggestions: {exc}")
-    for i, q in enumerate(sugg.get(ctx.name, [])):
-        if st.button(q, key=f"sugg_{i}"):
-            st.session_state.pending_question = q
+    with st.expander("💡 Suggested questions", expanded=not turns):
+        if st.button("🔄 Refresh", key="refresh_sugg") or ctx.name not in sugg:
+            try:
+                sugg[ctx.name] = agent.suggest_questions(ctx.router, ctx.df)
+            except LLMUnavailable as exc:
+                sugg[ctx.name] = []
+                st.warning(f"Could not generate suggestions: {exc}")
+        for i, q in enumerate(sugg.get(ctx.name, [])):
+            if st.button(q, key=f"sugg_{i}"):
+                st.session_state.pending_question = q
 
-    with st.form("ask_form"):
-        typed = st.text_input("Ask anything about your data", placeholder="e.g. Which region had the highest total revenue?")
-        submitted = st.form_submit_button("🚀 Analyze", type="primary")
-    question = st.session_state.pop("pending_question", None) or (typed.strip() if submitted and typed.strip() else None)
-    if question:
-        _run(ctx, question)
-
-    o = st.session_state.last_outcome
-    if o is not None and o.dataset == ctx.name:
-        st.divider()
-        st.markdown(f"**Question:** {o.question}")
-        show_outcome(o)
-        with st.form("followup_form"):
-            follow = st.text_input("💬 Ask a follow-up (uses the answer above as context)")
-            if st.form_submit_button("➡ Ask follow-up") and follow.strip():
-                prev = f"Previous question: {o.question}\nPrevious result:\n{agent.result_to_text(o.result, 1500)}"
-                _run(ctx, follow.strip(), prev)
-                st.rerun()
+    chat = st.container()  # created before the input so new messages appear above it
+    typed = st.chat_input("Ask about your data, then follow up", key="ask_chat")
+    question = st.session_state.pop("pending_question", None) or (typed or "").strip() or None
+    with chat:
+        for o in turns[-10:]:
+            with st.chat_message("user"):
+                st.markdown(_plain(o.question))
+            with st.chat_message("assistant"):
+                show_outcome(o)
+        if question:
+            with st.chat_message("user"):
+                st.markdown(_plain(question))
+            with st.chat_message("assistant"):
+                o = _run(ctx, question, _chat_context(turns))
+                if o is not None:
+                    show_outcome(o)
 
 
 # ----------------------------------------------------------------------------- documents (RAG)
@@ -678,25 +683,6 @@ def render_statistics(ctx):
         st.dataframe(df.describe(include="all").transpose().astype(str), width="stretch")
 
 
-# ----------------------------------------------------------------------------- copilot
-def render_copilot(ctx):
-    if not _need_llm(ctx):
-        return
-    with st.form("copilot_form"):
-        q = st.text_area("Ask a business question", placeholder="What are the biggest opportunities in this data?")
-        go_ = st.form_submit_button("🤖 Ask Copilot", type="primary")
-    if go_ and q.strip():
-        with st.spinner("Thinking…"):
-            try:
-                st.session_state.copilot_history.append({"q": q.strip(), "a": agent.copilot_answer(ctx.router, ctx.df, q.strip()), "ds": ctx.name})
-            except LLMUnavailable as exc:
-                st.error(str(exc))
-    mine = [x for x in st.session_state.copilot_history if x.get("ds") == ctx.name]
-    for item in reversed(mine[-10:]):
-        with st.expander(item["q"], expanded=item is mine[-1]):
-            st.markdown(_plain(item["a"]))
-
-
 # ----------------------------------------------------------------------------- reports
 def _report_items(ctx) -> dict:
     ss, name, items = st.session_state, ctx.name, {}
@@ -713,9 +699,6 @@ def _report_items(ctx) -> dict:
     rc = ss.get("root_cause")
     if rc and rc.get("dataset") == name:
         items["root_cause"] = rc
-    cp = [x for x in ss.copilot_history if x.get("ds") == name]
-    if cp:
-        items["copilot"] = cp
     if ss.rag_history:
         items["rag"] = [{"q": x["q"], "a": x["a"]} for x in ss.rag_history]
     return items
@@ -724,7 +707,7 @@ def _report_items(ctx) -> dict:
 def render_reports(ctx):
     avail = _report_items(ctx)
     st.caption("The report includes everything you have run on this dataset in this session. "
-               "Run more tabs (AI Analyst, Forecast, Cleaning, SQL, Root Cause, Copilot, Documents) to make it richer.")
+               "Run more tabs (AI Analyst, Forecast, Cleaning, SQL, Root Cause, Documents) to make it richer.")
     chosen = st.multiselect("Sections to include", list(avail), default=list(avail),
                             format_func=lambda k: reports.LABELS[k],
                             key=f"rep_sections_{ctx.name}_{'-'.join(avail)}")  # new sections => fresh default (all ticked)

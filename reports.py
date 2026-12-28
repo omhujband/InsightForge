@@ -1,7 +1,7 @@
 """Text and PDF reports covering the whole session (return bytes; nothing is written to disk).
 
 `items` may contain: analyses (list of AnalysisOutcome), forecast, cleaning (log list),
-sql (query, DataFrame), root_cause (dict), copilot (list), rag (list).
+sql (query, DataFrame), root_cause (dict), rag (list).
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from reportlab.platypus import PageBreak, Paragraph, Preformatted, SimpleDocTemp
 import analytics as A
 
 LABELS = {"analyses": "AI analyses", "forecast": "Forecast", "cleaning": "Data cleaning log",
-          "sql": "SQL query", "root_cause": "Root-cause analysis", "copilot": "Copilot Q&A", "rag": "Document Q&A"}
+          "sql": "SQL query", "root_cause": "Root-cause analysis", "rag": "Document Q&A"}
 
 
 def _meta(name: str, df: pd.DataFrame) -> list[tuple[str, str]]:
@@ -60,7 +60,7 @@ def build_text_report(name: str, df: pd.DataFrame, items: dict | None = None) ->
     if "root_cause" in items:
         rc = items["root_cause"]
         L += ["", f"=== ROOT CAUSE: {rc['issue']}", "Computed evidence:", rc["evidence"], "", rc["answer"]]
-    for key, title in (("copilot", "COPILOT"), ("rag", "DOCUMENT Q&A")):
+    for key, title in (("rag", "DOCUMENT Q&A"),):
         for x in items.get(key, []):
             L += ["", f"=== {title}: {x['q']}", x["a"]]
     return "\n".join(L)
@@ -164,7 +164,7 @@ def build_pdf_report(name: str, df: pd.DataFrame, items: dict | None = None) -> 
                   p("Computed evidence", "Heading3"), Preformatted(_latin(rc["evidence"]), S["Code"], maxLineLength=90, splitChars=" "),
                   p("AI interpretation (hypotheses are not proven)", "Heading3"), p(rc["answer"])]
         n += 1
-    for key, title in (("copilot", "Copilot Q&A"), ("rag", "Document Q&A")):
+    for key, title in (("rag", "Document Q&A"),):
         if items.get(key):
             story += [Spacer(1, 12), p(f"{n}. {title}", "Heading2")]
             for x in items[key]:

@@ -14,17 +14,16 @@ insights, forecasts and reports — without writing SQL or code. Built with **Py
 |---|---|
 | **Data upload** | CSV, Excel (.xlsx/.xls), JSON; PDF/TXT for documents. Several files at once, with a built-in sample dataset. |
 | **Dashboard & KPIs** | Row/column/missing/duplicate counts, KPI cards (identifier columns excluded; sums vs. averages chosen by column type), distributions, top categories, monthly trend, column profile with inferred roles. |
-| **AI Analyst** | Natural-language question → pandas code → sandbox → answer table + auto-chart + insights. Suggested questions, follow-up questions with context, generated code always visible, automatic **self-repair** when code fails. |
+| **AI Analyst** | A multi-turn chat: every question (including open business ones) → pandas code → sandbox → answer table + auto-chart + insights with suggested actions. Suggested questions, follow-ups with context, generated code always visible, automatic **self-repair** when code fails. |
 | **SQL analytics** | English → SQLite query (editable). Safety is enforced by SQLite itself (read-only authorizer + timeout). Hand-written SQL works without an AI key. |
 | **Data cleaning** | Proposes fixes with counts, you choose which to apply, shows an audit log and before/after metrics; keeps the original; can switch analysis to the cleaned copy. |
 | **Forecasting** | Trend + seasonality model (Prophet optional) with a **backtest against a naive baseline**, and a warning when the model isn't better than guessing. |
 | **Root-cause analysis** | Computes evidence first (correlations, group differences, recent trend), then asks the AI to separate *evidence-backed observations* from *hypotheses*. |
 | **Dataset relationships** | Detects shared keys with value-overlap and cardinality (one-to-many…), join preview with row-explosion warning, AI join advice. |
 | **Statistics** | Correlation heatmap, IQR outliers (adjustable), summary table. |
-| **Copilot** | Free-form business Q&A grounded in computed dataset statistics. |
 | **Document Q&A (RAG)** | PDF/TXT → chunks → retrieval → answer with source citations; abstains when nothing relevant is found. Works with Gemini embeddings or fully offline (TF-IDF). Re-indexes automatically when files change. |
 | **Evaluation** | Real execution metrics from your session plus an **accuracy benchmark**: questions whose true answers are computed with pandas, compared with the AI's answers. |
-| **Reports** | Text and PDF reports of the whole session: dataset overview, every AI analysis (computed result, exact code, AI interpretation clearly labelled), forecast with backtest, cleaning log, SQL, root cause, Copilot and document Q&A. Sections are selectable. |
+| **Reports** | Text and PDF reports of the whole session: dataset overview, every AI analysis (computed result, exact code, AI interpretation clearly labelled), forecast with backtest, cleaning log, SQL, root cause and document Q&A. Sections are selectable. |
 | **Authentication & roles** | Supabase email/password login; Admin / Manager / Analyst / Viewer roles. Demo mode (no Supabase) has a role switcher. |
 | **Multi-LLM** | Groq, Gemini, OpenRouter, OpenAI, xAI with automatic failover, key rotation and rate-limit cooldown. |
 
@@ -34,7 +33,7 @@ insights, forecasts and reports — without writing SQL or code. Built with **Py
 |---|---|
 | Viewer | Dashboard, Statistics |
 | Manager | Dashboard, AI Analyst, Documents, Statistics, Reports |
-| Analyst | Manager's + Evaluation, SQL, Cleaning, Forecast, Root Cause, Copilot |
+| Analyst | Manager's + Evaluation, SQL, Cleaning, Forecast, Root Cause |
 | Admin | Everything, plus Relationships |
 
 ---
@@ -81,7 +80,7 @@ insights, forecasts and reports — without writing SQL or code. Built with **Py
 ```
 app.py              entry point: auth gate, sidebar, data sources, role-filtered tabs
 views.py            one render function per tab
-agent.py            LangGraph pipeline + other LLM workflows (suggestions, root cause, copilot)
+agent.py            LangGraph pipeline + other LLM workflows (suggestions, root cause, relationships)
 llm.py              provider router (Groq/Gemini/OpenRouter/OpenAI/xAI) with failover
 sandbox.py          runs generated code in a child process (timeout, memory cap, clean env)
 sandbox_runner.py   the child process itself

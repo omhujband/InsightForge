@@ -59,7 +59,8 @@ def _codegen_prompt(question: str, df: pd.DataFrame, context: str) -> str:
 DataFrame `df` (already loaded; also available: pd, np, math):
 {dataset_brief(df)}
 
-{('Conversation context (for follow-up questions):\n' + context) if context else ''}
+{('Earlier turns of this chat, oldest first. Use them only if the new question builds on them; your code must '
+  'be complete on its own, because earlier variables no longer exist.\n' + context) if context else ''}
 Question: {question}
 
 Rules:
@@ -68,15 +69,18 @@ Rules:
 - Use boolean masks, groupby, agg, sort_values. Round floats to 2 decimals.
 - Do not sum identifier columns. Treat obvious placeholders as missing when relevant.
 - For rankings return the top rows with their values. Parse text dates with pd.to_datetime(..., errors="coerce", format="mixed").
+- For open business questions (advice, opportunities, risks, "why"), compute the figures that answer them, e.g. a
+  DataFrame comparing the relevant groups or periods. If the data cannot answer, set `result` to a short sentence saying so.
 - Return ONLY code, no explanation, no markdown."""
 
 
-def _repair_prompt(question: str, df: pd.DataFrame, code: str, error: str) -> str:
+def _repair_prompt(question: str, df: pd.DataFrame, code: str, error: str, context: str = "") -> str:
     return f"""Your previous pandas code failed. Fix it.
 
 Dataset:
 {dataset_brief(df)}
 
+{('Earlier turns of this chat:\n' + context) if context else ''}
 Question: {question}
 Previous code:
 {code}
@@ -86,18 +90,20 @@ Same rules as before: assign the answer to `result`, no imports, no file/network
 Return ONLY the corrected code."""
 
 
-def _insight_prompt(question: str, result: Any) -> str:
-    return f"""You are a careful senior business analyst. Explain the computed result below.
+def _insight_prompt(question: str, result: Any, context: str = "") -> str:
+    return f"""You are a careful senior business analyst. Answer the question from the computed result below.
 
+{('Earlier turns of this chat (background only):\n' + context) if context else ''}
 Question: {question}
 Computed result:
 {result_to_text(result)}
 
-Write at most 5 short bullet points in this structure:
-- **Findings:** only statements that quote numbers visible in the result.
-- **Caveats:** data limits or ambiguity in the question (1 bullet).
-- **Hypotheses / next checks:** clearly label anything that is not proven by the result.
-Never invent numbers that are not in the result. Do not give recommendations as facts."""
+Write at most 5 short bullet points, using only the parts that apply:
+- **Answer:** the direct answer, quoting numbers visible in the computed result.
+- **What it means:** the business impact.
+- **Suggested action:** only when it helps a decision; word it as a suggestion.
+- **Caveats / next checks:** data limits, ambiguity, or anything the result does not prove.
+Never invent or calculate numbers that are not in the result. Add no currency symbol the data does not give."""
 
 
 # ----------------------------------------------------------------------------- pipeline
@@ -130,11 +136,11 @@ def run_analysis(router: LLMRouter, df: pd.DataFrame, question: str, *, dataset:
         return {"error": res.error, "runtime": res.runtime_s}
 
     def repair(state: _State) -> _State:
-        code = extract_code(router.invoke(_repair_prompt(question, df, state["code"], state["error"])))
+        code = extract_code(router.invoke(_repair_prompt(question, df, state["code"], state["error"], context)))
         return {"code": code, "attempts": state["attempts"] + 1, "error": ""}
 
     def insights(state: _State) -> _State:
-        return {"insights": router.invoke(_insight_prompt(question, state["result"])) if with_insights else ""}
+        return {"insights": router.invoke(_insight_prompt(question, state["result"], context)) if with_insights else ""}
 
     def after_execute(state: _State) -> str:
         if not state.get("error"):
@@ -203,19 +209,6 @@ Formatting: put each sub-heading in bold on its own line (not as a bullet), one 
 headings (#) or formulas. Add no currency symbol or unit that the evidence does not give.
 Use only numbers that appear in the evidence; never estimate or calculate new ones. Do not present hypotheses as facts.""")
     return evidence + "\n\n" + method_notes(evidence), answer
-
-
-def copilot_answer(router: LLMRouter, df: pd.DataFrame, question: str) -> str:
-    return router.invoke(f"""You are an expert business analyst Copilot.
-Dataset overview:
-{dataset_brief(df, sample_rows=10)}
-
-Computed context:
-{build_evidence(df)}
-
-Question: {question}
-Answer concisely: Finding, Evidence (quote numbers from the context), Business impact, Suggested action.
-If the data is insufficient, say so instead of guessing.""")
 
 
 def relationship_advice(router: LLMRouter, dfs: dict[str, pd.DataFrame]) -> str:

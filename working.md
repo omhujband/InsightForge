@@ -70,7 +70,7 @@ Open http://localhost:8501. The sidebar shows which model is active (or a warnin
 | Tab | Try this |
 |---|---|
 | 📊 Dashboard | Look at KPIs, change the distribution/category/date selectors, open *Column profile*. |
-| 🤖 AI Analyst | Click a suggested question, or ask: *"Which region has the highest total revenue?"*. Open **Generated code**. Then ask a follow-up: *"show only the top 2"*. |
+| 🤖 AI Analyst | Click a suggested question, or ask: *"Which region has the highest total revenue?"*. Open **Generated code**. Then keep chatting: *"show only the top 2"*, or *"What are the biggest opportunities?"*. |
 | 🤖 Documents | Upload a PDF/TXT (or use the sample) and ask: *"What is the discount policy?"*. Open **Retrieved passages**. |
 | ⚡ Evaluation | After a few questions see success rate/attempts. Click **Run benchmark** for a real accuracy score. |
 | 🗄 SQL | SQLite is built into Python (nothing to install). Your data is the table **`data`** (or the file name, e.g. `sample_sales`). Run `SELECT * FROM data LIMIT 10`, or ask *"total revenue by category"* (needs an API key), edit the SQL, run it. Try `delete from data` to see it blocked. |
@@ -79,8 +79,7 @@ Open http://localhost:8501. The sidebar shows which model is active (or a warnin
 | 🤖 Root Cause | *"Revenue dropped recently"* → see computed evidence vs. hypotheses. |
 | 🔗 Relationships | Sample data: detects `customer_id`; preview the join and add it as a dataset. |
 | 📈 Statistics | **Correlation:** how strongly columns move together (-1 to 1). **Outliers:** values beyond Q1 − k·IQR / Q3 + k·IQR; a bigger multiplier moves the dashed bounds outward and flags fewer points. **Summary:** count/mean/min/max per column. |
-| 🤖 Copilot | *"What are the biggest opportunities?"* |
-| 📄 Reports | The PDF contains everything you ran on the selected dataset this session: overview + column profile, every AI analysis (result, code, interpretation), forecast, cleaning log, SQL, root cause, Copilot and Document Q&A. Run those tabs first, tick the sections you want, then build. Charts are not embedded. |
+| 📄 Reports | The PDF contains everything you ran on the selected dataset this session: overview + column profile, every AI analysis (result, code, interpretation), forecast, cleaning log, SQL, root cause and Document Q&A. Run those tabs first, tick the sections you want, then build. Charts are not embedded. |
 
 Tabs marked 🤖 need an LLM key; all others work without one.
 

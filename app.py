@@ -26,14 +26,13 @@ TABS = [
     ("root_cause", "🤖 Root Cause", views.render_root_cause),
     ("relationships", "🔗 Relationships", views.render_relationships),
     ("statistics", "📈 Statistics", views.render_statistics),
-    ("copilot", "🤖 Copilot", views.render_copilot),
     ("reports", "📄 Reports", views.render_reports),
 ]
 DOC_ONLY = {"rag"}  # tabs that work without a tabular dataset
 
 DEFAULTS = {
-    "use_sample": False, "derived": {}, "history": [], "last_outcome": None, "suggestions": {},
-    "kb": None, "kb_sig": None, "kb_notes": [], "rag_history": [], "copilot_history": [],
+    "use_sample": False, "derived": {}, "history": [], "suggestions": {},
+    "kb": None, "kb_sig": None, "kb_notes": [], "rag_history": [],
     "cleaning": {}, "data_sigs": {}, "confirm_clear": False,
     "column_types": {},
 }
@@ -87,9 +86,6 @@ def drop_replaced_results(name, df):
         return
     ss.data_sigs[name] = sig
     ss.history = [o for o in ss.history if o.dataset != name]
-    ss.copilot_history = [x for x in ss.copilot_history if x.get("ds") != name]
-    if ss.last_outcome is not None and ss.last_outcome.dataset == name:
-        ss.last_outcome = None
     ss.cleaning.pop(name, None)
     ss.suggestions.pop(name, None)
     for key in ("forecast", "root_cause", "benchmark"):
@@ -172,9 +168,9 @@ def main():
 
 
 def clear_history():
-    """Forget every question and answer: AI Analyst, Copilot and Documents."""
+    """Forget every question and answer: AI Analyst and Documents."""
     ss = st.session_state
-    ss.history, ss.last_outcome, ss.copilot_history, ss.rag_history = [], None, [], []
+    ss.history, ss.rag_history = [], []
     ss.confirm_clear = False
 
 
@@ -184,7 +180,7 @@ def set_confirm_clear(show: bool):
 
 def render_history(box):
     ss = st.session_state
-    if not (ss.history or ss.copilot_history or ss.rag_history):
+    if not (ss.history or ss.rag_history):
         ss.confirm_clear = False
         return
     with box:
@@ -197,7 +193,7 @@ def render_history(box):
         if not ss.confirm_clear:
             st.button("🗑 Clear history", on_click=set_confirm_clear, args=(True,))
             return
-        st.warning(f"Delete all answers? AI Analyst: {len(ss.history)}, Copilot: {len(ss.copilot_history)}, "
+        st.warning(f"Delete all answers? AI Analyst: {len(ss.history)}, "
                    f"Documents: {len(ss.rag_history)}. This cannot be undone.")
         yes, no = st.columns(2)
         yes.button("Yes, delete", type="primary", on_click=clear_history)
