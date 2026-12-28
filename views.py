@@ -208,10 +208,28 @@ def render_dashboard(ctx):
 
 
 # ----------------------------------------------------------------------------- AI analyst
-def show_outcome(o: agent.AnalysisOutcome):
+def _explain(ctx, code: str, language: str, key: str):
+    """In Explain mode, offer an AI explanation of code or SQL. Asked for on click, then remembered."""
+    if not st.session_state.get("explain_mode") or not code.strip() or not ctx.router.configured:
+        return
+    cache = st.session_state.explanations
+    if (language, code) not in cache:
+        if not st.button(f"🎓 Explain this {language}", key=key):
+            return
+        try:
+            with st.spinner("Writing a simple explanation…"):
+                cache[(language, code)] = agent.explain_code(ctx.router, code, language, list(ctx.df.columns))
+        except LLMUnavailable as exc:
+            st.error(str(exc))
+            return
+    st.info(_plain(cache[(language, code)]))
+
+
+def show_outcome(o: agent.AnalysisOutcome, ctx):
     if o.code:
         with st.expander("🔧 Generated code (what was actually executed)"):
             st.code(o.code, language="python")
+        _explain(ctx, o.code, "Python code", f"explain_{o.timestamp}")
     if not o.ok:
         st.error(f"Could not produce a reliable answer after {o.attempts} attempt(s).\n\n{o.error}")
         return
@@ -283,14 +301,14 @@ def render_ai_analyst(ctx):
             with st.chat_message("user"):
                 st.markdown(_plain(o.question))
             with st.chat_message("assistant"):
-                show_outcome(o)
+                show_outcome(o, ctx)
         if question:
             with st.chat_message("user"):
                 st.markdown(_plain(question))
             with st.chat_message("assistant"):
                 o = _run(ctx, question, _chat_context(turns))
                 if o is not None:
-                    show_outcome(o)
+                    show_outcome(o, ctx)
 
 
 # ----------------------------------------------------------------------------- documents (RAG)
@@ -402,6 +420,9 @@ def render_sql(ctx):
     else:
         st.info("🤖 Natural-language SQL needs an LLM key. You can still write SQL by hand below.")
     sql = st.text_area("SQL (editable)", key="sql_text", height=120)
+    _explain(ctx, sql, "SQL query", "explain_sql")
+    if st.session_state.get("explain_mode") and not ctx.router.configured:
+        st.caption("🎓 Explaining SQL needs an LLM key.")
     if st.button("▶ Run SQL", key="sql_run") and sql.strip():
         try:
             st.session_state.sql_result, st.session_state.sql_err = sql_engine.run_select(ctx.df, sql, alias), ""
@@ -747,6 +768,8 @@ def render_statistics(ctx):
         if len(nums) < 2:
             st.info("At least two numeric columns are needed.")
         else:
+            if st.session_state.get("explain_mode"):
+                st.info(A.explain_correlation(df[nums].corr()))
             st.plotly_chart(px.imshow(df[nums].corr(), text_auto=".2f", aspect="auto", template=T,
                                       color_continuous_scale="RdBu_r", zmin=-1, zmax=1, title="Correlation matrix"),
                             width="stretch")
@@ -763,6 +786,9 @@ def render_statistics(ctx):
             m[1].metric("Q3", f"{q3:,.2f}")
             m[2].metric("Bounds", f"{lo:,.1f} – {hi:,.1f}")
             m[3].metric("Outliers", int(mask.sum()))
+            if st.session_state.get("explain_mode"):
+                filled = int(pd.to_numeric(df[col], errors="coerce").notna().sum())
+                st.info(A.explain_outliers(col, q1, q3, lo, hi, int(mask.sum()), filled, k))
             vals = pd.to_numeric(df[col], errors="coerce")
             fig = px.histogram(pd.DataFrame({col: vals, "Type": mask.map({True: "Outlier", False: "Normal"})}),
                                x=col, color="Type", nbins=60, template=T,
@@ -773,6 +799,8 @@ def render_statistics(ctx):
             st.plotly_chart(fig, width="stretch")
             st.dataframe(df[mask].head(100), width="stretch")
     with t3:
+        if st.session_state.get("explain_mode"):
+            st.info(A.SUMMARY_GUIDE)
         st.dataframe(df.describe(include="all").transpose().astype(str), width="stretch")
 
 

@@ -859,3 +859,38 @@ def growth_pct(s: pd.Series, back: int) -> pd.Series:
     """Percentage change against `back` months earlier (1 = month on month, 12 = year on year)."""
     before = s.shift(back)
     return (s - before) / before.abs().where(before != 0) * 100
+
+
+# ----------------------------------------------------------------------------- plain-language explanations
+def explain_correlation(corr: pd.DataFrame) -> str:
+    text = ("**What this shows:** correlation measures how closely two number columns move together in a straight "
+            "line. **+1** means they rise together, **-1** means one rises as the other falls, **0** means no "
+            "straight-line link. A link does not prove that one causes the other.")
+    pairs = corr.where(np.triu(np.ones(corr.shape, dtype=bool), k=1)).stack().dropna()
+    if pairs.empty:
+        return text
+    (a, b), r = pairs.abs().idxmax(), pairs[pairs.abs().idxmax()]
+    size = abs(r)
+    word = "almost no" if size < 0.1 else "a weak" if size < 0.3 else "a moderate" if size < 0.7 else "a strong"
+    way = "" if size < 0.1 else (" As one goes up, the other tends to " + ("go up." if r > 0 else "go down."))
+    return text + f"\n\n**In your data:** the closest pair is `{a}` and `{b}` ({r:+.2f}), {word} link.{way}"
+
+
+def explain_outliers(col: str, q1, q3, lo, hi, count: int, total: int, k: float) -> str:
+    return (f"**What this shows:** an outlier is a value unusually far from the rest.\n\n"
+            f"1. Sort `{col}`. **Q1** ({q1:,.2f}) is the value a quarter of the way up; **Q3** ({q3:,.2f}) is three "
+            f"quarters of the way up.\n"
+            f"2. The **IQR** is Q3 - Q1 = {q3 - q1:,.2f}, the spread of the middle half.\n"
+            f"3. The bounds are Q1 - {k} x IQR = {lo:,.2f} and Q3 + {k} x IQR = {hi:,.2f}.\n"
+            f"4. Values outside them are outliers: **{count:,} of {total:,}**.\n\n"
+            "A higher multiplier is stricter, so fewer values are flagged. An outlier is not always a mistake: "
+            "check it before removing it.")
+
+
+SUMMARY_GUIDE = """**How to read this table:** each row describes one column.
+- **count**: how many values are filled in. **unique**: how many different values there are.
+- **top** and **freq**: the most common value and how often it appears.
+- **mean**: the average. **50%**: the middle value (median). A big gap between them means a few very large or small values.
+- **std**: how far values typically are from the average.
+- **min** and **max**: smallest and largest. **25%** and **75%**: a quarter and three quarters of values are below these.
+- **nan** means that measure does not apply to the column."""

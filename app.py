@@ -34,7 +34,7 @@ DEFAULTS = {
     "use_sample": False, "derived": {}, "history": [], "suggestions": {},
     "kb": None, "kb_sig": None, "kb_notes": [], "rag_history": [],
     "cleaning": {}, "data_sigs": {}, "confirm_clear": False,
-    "column_types": {},
+    "column_types": {}, "explanations": {},
 }
 
 
@@ -118,6 +118,8 @@ def main():
     for err in router.init_errors:
         st.sidebar.warning(err)
 
+    st.sidebar.toggle("🎓 Explain mode", key="explain_mode",
+                      help="Simple explanations of code, SQL and statistics, for learners.")
     st.sidebar.divider()
     st.sidebar.subheader("📁 Data")
     uploaded = st.sidebar.file_uploader("Upload CSV, Excel, JSON, PDF or TXT", accept_multiple_files=True,
