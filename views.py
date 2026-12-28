@@ -36,7 +36,7 @@ def _fmt(v):
 # ----------------------------------------------------------------------------- column types
 def render_column_types(name, raw, df):
     saved = st.session_state.column_types.get(name, {})
-    with st.expander("🏷 Column types (fix a wrong guess)"):
+    with st.expander("Column types (fix a wrong guess)"):
         a, b = st.columns(2)
         col = a.selectbox("Column", list(raw.columns), key=f"type_col_{name}")
         options = ["Auto", *A.TYPE_ROLES]
