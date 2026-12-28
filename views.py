@@ -36,7 +36,7 @@ def _fmt(v):
 # ----------------------------------------------------------------------------- column types
 def render_column_types(name, raw, df):
     saved = st.session_state.column_types.get(name, {})
-    with st.expander("🏷 Column types (fix a wrong guess)"):
+    with st.expander("Column types (fix a wrong guess)"):
         a, b = st.columns(2)
         col = a.selectbox("Column", list(raw.columns), key=f"type_col_{name}")
         options = ["Auto", *A.TYPE_ROLES]
@@ -68,8 +68,108 @@ def render_column_types(name, raw, df):
 
 
 # ----------------------------------------------------------------------------- dashboard
+def _reset_filters(name):
+    for key in [k for k in st.session_state if str(k).startswith((f"flt_{name}_", f"range_{name}_"))]:
+        del st.session_state[key]
+
+
+def _dashboard_filters(df, name, roles):
+    """Returns (rows matching the category filters, date column, start, end). Dates are not applied here,
+    so growth can still look back to months before the chosen range."""
+    dates = [c for c, r in roles.items() if r == "datetime"]
+    dcol = start = end = None
+    mask = pd.Series(True, index=df.index)
+    with st.expander("🔎 Filters (this dashboard only)"):
+        if dates:
+            a, b = st.columns(2)
+            dcol = a.selectbox("Date column", dates, key=f"dash_date_{name}")
+            d = A.naive_dates(df, dcol).dropna()
+            if not d.empty:
+                lo, hi = d.min().date(), d.max().date()
+                picked = b.date_input("Date range", (lo, hi), min_value=lo, max_value=hi,
+                                      key=f"range_{name}_{dcol}_{lo}_{hi}")
+                if len(picked) == 2 and tuple(picked) != (lo, hi):  # one date = still choosing
+                    start, end = map(pd.Timestamp, picked)
+        cats = A.item_columns(df, max_items=50)[:6]
+        if cats:
+            for i, col in enumerate(cats):
+                if i % 3 == 0:
+                    cols = st.columns(3)
+                labels = A.clean_labels(df[col])
+                chosen = cols[i % 3].multiselect(col, sorted(labels.unique()), key=f"flt_{name}_{col}",
+                                                 placeholder="All")
+                if chosen:
+                    mask &= labels.isin(chosen)
+        st.button("Reset filters", key="dash_reset", on_click=_reset_filters, args=(name,))
+    return df[mask], dcol, start, end
+
+
+def _render_growth(base, view, full_dates, dcol, start, end, nums, name):
+    """Month-on-month and year-on-year growth. `base` ignores the date range; `view` respects it."""
+    st.subheader("Growth")
+    months = pd.period_range(full_dates.min(), full_dates.max(), freq="M")
+    dates = A.naive_dates(base, dcol)
+    partial = A.partial_months(full_dates, start, end)
+    complete = ~months.isin(list(partial))
+    shown = (months >= (start or full_dates.min()).to_period("M")) & (months <= (end or full_dates.max()).to_period("M"))
+    usable = months[shown & complete]
+    series = lambda col: A.monthly_values(base, dates, col, months)  # noqa: E731
+    kpis = [label.split(" ", 1) for label, _ in A.kpi_candidates(view)]
+    if len(usable) and kpis:
+        last = usable[-1]
+        rows = []
+        for kind, col in kpis:
+            s = series(col).where(complete)
+            at = lambda x: x.get(last)  # noqa: E731
+            rows.append({"Metric": f"{kind} {col}", f"{last.start_time:%b %Y}": at(s), "Previous month": at(s.shift(1)),
+                         "MoM %": at(A.growth_pct(s, 1)), "Same month last year": at(s.shift(12)),
+                         "YoY %": at(A.growth_pct(s, 12))})
+        table = pd.DataFrame(rows).set_index("Metric")
+        st.dataframe(table.style.format("{:,.2f}", na_rep="—").format("{:+.1f}%", subset=["MoM %", "YoY %"], na_rep="—"),
+                     width="stretch")
+        st.caption(f"Latest complete month in the selection: {last.start_time:%b %Y}. A dash means there is no "
+                   "complete month to compare with.")
+    else:
+        st.info("No complete month in the selection, so growth is not calculated.")
+
+    a, b = st.columns(2)
+    col = a.selectbox("Metric", nums, key=f"dash_metric_{name}")
+    what = b.selectbox("Show", ["Monthly value", "Month-on-month %", "Year-on-year %"], key="dash_show")
+    s = series(col)
+    word = "total" if A.metric_agg(col) == "sum" else "average"
+    x = months.to_timestamp()
+    if what == "Monthly value":
+        fig = go.Figure(go.Scatter(x=x[shown], y=s.where(complete)[shown], mode="lines+markers", name="Complete month"))
+        if (shown & ~complete).any():
+            fig.add_trace(go.Scatter(x=x[shown & ~complete], y=s[shown & ~complete], mode="markers",
+                                     name="Partly covered month", marker=dict(symbol="circle-open", size=11)))
+        fig.update_layout(template=T, title=f"Monthly {word} of {col}")
+    else:
+        pct = A.growth_pct(s.where(complete), 1 if what == "Month-on-month %" else 12)[shown]
+        if pct.isna().all():
+            st.info("Not enough complete months to show this growth.")
+            return
+        fig = go.Figure(go.Bar(x=x[shown], y=pct, marker_color=["#A6533C" if p < 0 else "#78866B" for p in pct]))
+        fig.update_layout(template=T, title=f"{what} of monthly {word} {col}")
+    st.plotly_chart(fig, width="stretch", key="dash_growth_chart")
+
+
 def render_dashboard(ctx):
-    df, k = ctx.df, ctx.name
+    full, k = ctx.df, ctx.name
+    roles = A.infer_roles(full)
+    base, dcol, start, end = _dashboard_filters(full, k, roles)
+    base = base.copy()
+    base.attrs = {**full.attrs, "role_overrides": roles}  # a small selection must not change column types
+    df = base
+    if start is not None:
+        d = A.naive_dates(base, dcol).dt.normalize()
+        df = base[(d >= start) & (d <= end)]
+    if len(df) == 0:
+        st.warning("No rows match these filters.")
+        return
+    if len(df) < len(full):
+        st.info(f"Filtered: showing {len(df):,} of {len(full):,} rows.")
+
     c = st.columns(4)
     c[0].metric("Rows", f"{len(df):,}")
     c[1].metric("Columns", df.shape[1])
@@ -84,10 +184,8 @@ def render_dashboard(ctx):
             col.metric(label, f"{val:,.2f}")
         st.caption("Identifier columns are excluded. Amounts/volumes are summed; rates, prices and scores are averaged.")
 
-    roles = A.infer_roles(df)
     nums = [c for c, r in roles.items() if r == "numeric"]
     cats = [c for c, r in roles.items() if r == "categorical"]
-    dates = [c for c, r in roles.items() if r == "datetime"]
     left, right = st.columns(2)
     with left:
         if nums:
@@ -99,15 +197,10 @@ def render_dashboard(ctx):
             top = df[col].astype(str).str.strip().value_counts().head(10).reset_index()
             top.columns = [col, "Count"]
             st.plotly_chart(px.bar(top, x=col, y="Count", template=T, title=f"Top {col}"), width="stretch")
-    if dates and nums:
-        d1, d2 = st.columns(2)
-        dcol = d1.selectbox("Date column", dates, key=f"dash_date_{k}")
-        ncol = d2.selectbox("Metric", nums, key=f"dash_metric_{k}")
-        ts = pd.DataFrame({"d": A.as_datetime(df, dcol), "v": pd.to_numeric(df[ncol], errors="coerce")}).dropna()
-        if not ts.empty:
-            agg = ts.set_index("d")["v"].resample("MS").sum().reset_index()
-            st.plotly_chart(px.line(agg, x="d", y="v", markers=True, template=T,
-                                    title=f"Monthly total of {ncol}", labels={"d": "Month", "v": ncol}), width="stretch")
+    if dcol and nums:
+        full_dates = A.naive_dates(full, dcol).dropna()
+        if not full_dates.empty:
+            _render_growth(base, df, full_dates, dcol, start, end, nums, k)
     with st.expander("👀 Preview data"):
         st.dataframe(df.head(100), width="stretch")
     with st.expander("📋 Column profile (inferred roles)"):

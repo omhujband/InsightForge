@@ -819,3 +819,43 @@ def group_forecasts(df, date_col, target, group_col, total: pd.Series, horizon, 
         parts[label] = (ser, fdf)
     return {"column": group_col, "table": pd.DataFrame(rows), "series": parts, "agg": agg,
             "left_out": len(rest) if agg != "sum" else 0}
+
+
+# ----------------------------------------------------------------------------- dashboard filters and growth
+def metric_agg(col: str) -> str:
+    """Same rule as the KPI cards: amounts and volumes are summed; rates, prices and scores are averaged."""
+    return "sum" if _SUM_RE.search(col) and not _MEAN_RE.search(col) else "mean"
+
+
+def clean_labels(s: pd.Series) -> pd.Series:
+    return s.astype(object).where(s.notna(), "(missing)").astype(str).str.strip()
+
+
+def naive_dates(df: pd.DataFrame, col: str) -> pd.Series:
+    d = as_datetime(df, col)
+    return d.dt.tz_localize(None) if d.dt.tz is not None else d
+
+
+def partial_months(dates: pd.Series, start=None, end=None) -> set:
+    """Months only partly covered by the data, or cut short by the chosen date range."""
+    d = dates.dropna()
+    out = set(incomplete_periods(d, "MS"))
+    if start is not None and start > d.min().normalize() and start.day != 1:
+        out.add(start.to_period("M"))
+    if end is not None and end < d.max().normalize() and not end.is_month_end:
+        out.add(end.to_period("M"))
+    return out
+
+
+def monthly_values(df: pd.DataFrame, dates: pd.Series, col: str, months: pd.PeriodIndex) -> pd.Series:
+    values = pd.to_numeric(df[col], errors="coerce")
+    ok = dates.notna() & values.notna()
+    agg = metric_agg(col)
+    out = values[ok].groupby(dates[ok].dt.to_period("M")).agg(agg).reindex(months)
+    return out.fillna(0.0) if agg == "sum" else out
+
+
+def growth_pct(s: pd.Series, back: int) -> pd.Series:
+    """Percentage change against `back` months earlier (1 = month on month, 12 = year on year)."""
+    before = s.shift(back)
+    return (s - before) / before.abs().where(before != 0) * 100
