@@ -15,6 +15,7 @@ langchain-google-genai>=2,<5      # Gemini (+ optional embeddings)
 # Documents (RAG), reports, auth
 pypdf>=4,<7
 scikit-learn>=1.5,<2
+statsmodels>=0.14,<1             # exponential smoothing forecasts
 reportlab>=4,<5
 supabase>=2.8,<3
 

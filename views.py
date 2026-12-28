@@ -36,7 +36,7 @@ def _fmt(v):
 # ----------------------------------------------------------------------------- column types
 def render_column_types(name, raw, df):
     saved = st.session_state.column_types.get(name, {})
-    with st.expander("Column types (fix a wrong guess)"):
+    with st.expander("🏷 Column types (fix a wrong guess)"):
         a, b = st.columns(2)
         col = a.selectbox("Column", list(raw.columns), key=f"type_col_{name}")
         options = ["Auto", *A.TYPE_ROLES]
@@ -370,8 +370,8 @@ def render_forecast(ctx):
     agg = c[3].selectbox("Aggregate per period", ["sum", "mean"], key="fc_agg")
     d = st.columns(3)
     horizon = d[0].slider("Periods to forecast", 3, 60, 6, key="fc_h")
-    models = ["builtin"] + (["prophet"] if A.prophet_available() else [])
-    model = d[1].selectbox("Model", models, format_func=lambda m: "Trend + seasonality" if m == "builtin" else "Prophet", key="fc_model")
+    model = d[1].selectbox("Model", ["auto", *A.available_models()], key="fc_model",
+                           format_func=lambda k: A.MODELS.get(k, "Auto (most accurate on past data)"))
     drop_partial = d[2].checkbox("Drop incomplete first/last periods", value=True, key="fc_drop")
     if st.button("🔮 Generate forecast", key="fc_go"):
         freq, m = A.FREQS[freq_name]
@@ -381,7 +381,9 @@ def render_forecast(ctx):
                 st.error(f"Only {len(ser)} periods of history - too little to forecast. Try a finer frequency.")
             else:
                 fdf, bt = A.forecast(ser, horizon, freq, m, model)
-                st.session_state.forecast = {"ser": ser, "fdf": fdf, "bt": bt, "target": tcol, "model": model,
+                used = fdf.attrs["model"]
+                label = A.MODELS[used] + (" (chosen automatically)" if model == "auto" else "")
+                st.session_state.forecast = {"ser": ser, "fdf": fdf, "bt": bt, "target": tcol, "model": label, "used": used,
                                              "dataset": ctx.name, "freq": freq_name, "horizon": horizon}
         except Exception as exc:
             st.error(f"Forecast failed: {exc}")
@@ -390,18 +392,32 @@ def render_forecast(ctx):
         return
     if fc["ser"].attrs.get("dropped"):
         st.caption("Left out because the data only partly covers them: " + ", ".join(fc["ser"].attrs["dropped"]))
+    st.markdown(f"**Model used:** {fc['model']}")
+    if not A.smoothing_available():
+        st.caption("Exponential smoothing is not installed. Run `pip install -r requirements.txt` and restart.")
     bt = fc["bt"]
     if bt:
         m1, m2, m3 = st.columns(3)
         m1.metric("Backtest MAPE", "n/a" if bt["mape_pct"] is None else f"{bt['mape_pct']:.1f}%",
-                  help=f"Model re-fit without the last {bt['holdout_periods']} periods (= your horizon, capped at 25% of history), then scored on them.")
+                  help=f"Model re-fit without the last {bt['holdout_periods']} periods (your horizon, between 3 and 25% of history, at most 24), then scored on them.")
         m2.metric("Backtest MAE", f"{bt['mae']:,.1f}")
         imp = bt["improvement_vs_naive_pct"]
         m3.metric("vs. naive 'repeat last value'", "n/a" if imp is None else f"{imp:+.0f}%",
                   help="Positive = more accurate than the simplest possible forecast.")
-        if imp is not None and imp <= 0:
+        if fc["used"] == "naive":
+            st.warning("The forecast just repeats the last value, shown as a flat line."
+                       + (" No other model did better on held-out data." if "chosen" in fc["model"] else ""))
+        elif imp is not None and imp <= 0:
             st.warning("This model does not beat a naive baseline on held-out data - treat the forecast as unreliable. "
                        "Try a coarser frequency (weekly/monthly).")
+    if bt:
+        with st.expander("Model comparison"):
+            table = pd.DataFrame([{"Model": A.MODELS[k], "MAE": round(x["mae"], 2),
+                                   "MAPE %": None if x["mape_pct"] is None else round(x["mape_pct"], 1),
+                                   "Used": "✓" if k == fc["used"] else ""} for k, x in bt["scores"].items()])
+            st.dataframe(table.sort_values("MAE"), width="stretch", hide_index=True)
+            st.caption(f"Lower is better. All models are scored on the same last {bt['holdout_periods']} periods. "
+                       "Picking the winner on those periods makes its score somewhat optimistic.")
     ser, fdf = fc["ser"], fc["fdf"]
     fig = go.Figure()
     fig.add_trace(go.Scatter(x=ser.index, y=ser.values, mode="lines", name="History"))

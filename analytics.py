@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 
+import warnings
+
 import numpy as np
 import pandas as pd
 
@@ -571,31 +573,119 @@ def prophet_available() -> bool:
         return False
 
 
+# Candidate models, simplest first: an exact tie goes to the simpler one.
+MODELS = {"naive": "Repeat last value", "seasonal_naive": "Repeat last season", "average": "Recent average",
+          "builtin": "Trend + seasonality", "smoothing": "Exponential smoothing", "prophet": "Prophet"}
+
+
+def smoothing_available() -> bool:
+    try:
+        import statsmodels.tsa.holtwinters  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def available_models() -> list[str]:
+    missing = {"smoothing": not smoothing_available(), "prophet": not prophet_available()}
+    return [k for k in MODELS if not missing.get(k)]
+
+
+def _band(yhat, spread):
+    return yhat, yhat - 1.96 * spread, yhat + 1.96 * spread
+
+
+def _smoothing(y: np.ndarray, h: int, m: int):
+    """Exponential smoothing: level, damped trend or seasonal form, whichever has the lowest AIC on this history."""
+    from statsmodels.tsa.holtwinters import ExponentialSmoothing
+    forms = [{}, {"trend": "add", "damped_trend": True}]
+    if m > 1 and len(y) >= 2 * m + 1:
+        forms += [{**f, "seasonal": "add", "seasonal_periods": m} for f in forms]
+    fits = []
+    for form in forms:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                fit = ExponentialSmoothing(y, initialization_method="estimated", **form).fit()
+            if np.isfinite(fit.aic) or np.isneginf(fit.aic):
+                fits.append(fit)
+        except Exception:
+            continue
+    if not fits:
+        raise ValueError("Exponential smoothing could not be fitted to this series.")
+    best = min(fits, key=lambda f: f.aic)
+    alpha = float(best.params.get("smoothing_level") or 0.0)
+    spread = float(np.std(best.resid)) * np.sqrt(1 + np.arange(h) * alpha ** 2)  # widens with distance
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ahead = np.asarray(best.forecast(h), dtype=float)
+    return _band(ahead, spread)
+
+
 def _predict(ser: pd.Series, h: int, freq: str, m: int, model: str):
+    y = ser.to_numpy(dtype=float)
+    steps = np.arange(1, h + 1)
     if model == "prophet":
         from prophet import Prophet
         mdl = Prophet()
         mdl.fit(pd.DataFrame({"ds": ser.index, "y": ser.values}))
         f = mdl.predict(mdl.make_future_dataframe(h, freq=freq)).tail(h)
-        return f["yhat"].to_numpy(), f["yhat_lower"].to_numpy(), f["yhat_upper"].to_numpy()
-    return _trend_seasonal(ser.to_numpy(dtype=float), h, m)
+        out = f["yhat"].to_numpy(), f["yhat_lower"].to_numpy(), f["yhat_upper"].to_numpy()
+    elif model == "naive":
+        out = _band(np.repeat(y[-1], h), np.std(np.diff(y)) * np.sqrt(steps))
+    elif model == "seasonal_naive":
+        if m <= 1 or len(y) < m + 2:
+            raise ValueError("Needs more than one full season of history.")
+        out = _band(y[-m:][(steps - 1) % m], np.std(y[m:] - y[:-m]) * np.sqrt((steps - 1) // m + 1))
+    elif model == "average":
+        k = min(len(y), max(3, min(m, 12)))
+        out = _band(np.repeat(y[-k:].mean(), h), np.repeat(np.std(y[-k:]), h))
+    elif model == "smoothing":
+        out = _smoothing(y, h, m)
+    else:
+        out = _trend_seasonal(y, h, m)
+    if y.min() >= 0:  # sales, counts etc. that were never negative should not be forecast below zero
+        out = tuple(np.clip(a, 0, None) for a in out)
+    return out
 
 
-def forecast(ser: pd.Series, horizon: int, freq: str, m: int, model: str = "builtin"):
-    """Returns (forecast_df, backtest_dict_or_None). Backtest compares against a naive baseline."""
-    yhat, lo, hi = _predict(ser, horizon, freq, m, model)
+def _score_models(train: pd.Series, test: np.ndarray, freq: str, m: int) -> dict:
+    """Error of every model that can run, on periods it was not fitted to."""
+    scores, nz = {}, test != 0
+    for key in available_models():
+        try:
+            pred = _predict(train, len(test), freq, m, key)[0]
+        except Exception:
+            continue
+        if np.isfinite(pred).all():
+            scores[key] = {"mae": float(np.mean(abs(test - pred))),
+                           "mape_pct": float(np.mean(abs(test[nz] - pred[nz]) / abs(test[nz])) * 100) if nz.any() else None}
+    return scores
+
+
+def forecast(ser: pd.Series, horizon: int, freq: str, m: int, model: str = "auto"):
+    """Returns (forecast_df, backtest_dict_or_None). "auto" uses the model with the lowest backtest error.
+    The model actually used is in forecast_df.attrs["model"]."""
+    n, k = len(ser), max(3, min(horizon, len(ser) // 4, 24))
+    scores = {}
+    if n - k >= 6:
+        scores = _score_models(ser.iloc[:-k], ser.iloc[-k:].to_numpy(dtype=float), freq, m)
+
+    wanted = [model] if model != "auto" else sorted(scores, key=lambda s: scores[s]["mae"]) or ["naive"]
+    for used in wanted:  # a model that scored well can still fail on the full history: take the next one
+        try:
+            yhat, lo, hi = _predict(ser, horizon, freq, m, used)
+            break
+        except Exception:
+            if used == wanted[-1]:
+                raise
     idx = pd.date_range(ser.index[-1], periods=horizon + 1, freq=freq)[1:]
     fdf = pd.DataFrame({"ds": idx, "yhat": yhat, "yhat_lower": lo, "yhat_upper": hi})
+    fdf.attrs["model"] = used
 
-    n, k = len(ser), max(3, min(horizon, len(ser) // 4, 24))
     bt = None
-    if n - k >= 6:
-        train, test = ser.iloc[:-k], ser.iloc[-k:].to_numpy(dtype=float)
-        pred, _, _ = _predict(train, k, freq, m, model)
-        naive = np.repeat(float(train.iloc[-1]), k)
-        mae, nmae = float(np.mean(abs(test - pred))), float(np.mean(abs(test - naive)))
-        nz = test != 0
-        bt = {"holdout_periods": k, "mae": mae, "naive_mae": nmae,
-              "mape_pct": float(np.mean(abs(test[nz] - pred[nz]) / abs(test[nz])) * 100) if nz.any() else None,
-              "improvement_vs_naive_pct": (1 - mae / nmae) * 100 if nmae > 0 else None}
+    if used in scores:
+        mae, nmae = scores[used]["mae"], scores["naive"]["mae"]
+        bt = {"holdout_periods": k, "mae": mae, "naive_mae": nmae, "mape_pct": scores[used]["mape_pct"],
+              "improvement_vs_naive_pct": (1 - mae / nmae) * 100 if nmae > 0 else None, "scores": scores}
     return fdf, bt
