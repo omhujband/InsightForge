@@ -132,7 +132,7 @@ def build_pdf_report(name: str, df: pd.DataFrame, items: dict | None = None) -> 
         bt = fc["bt"]
         if bt:
             imp = bt["improvement_vs_naive_pct"]
-            story.append(p(f"Backtest on last {bt['holdout_periods']} periods: MAE {bt['mae']:,.1f}"
+            story.append(p(f"Backtest over {bt['windows']} window(s) of {bt['holdout_periods']} periods: MAE {bt['mae']:,.1f}"
                            + (f", MAPE {bt['mape_pct']:.1f}%" if bt["mape_pct"] is not None else "")
                            + (f"; {imp:+.0f}% vs a naive 'repeat last value' forecast." if imp is not None else ".")))
         fdf = fc["fdf"].copy()

@@ -649,27 +649,45 @@ def _predict(ser: pd.Series, h: int, freq: str, m: int, model: str):
     return out
 
 
-def _score_models(train: pd.Series, test: np.ndarray, freq: str, m: int) -> dict:
-    """Error of every model that can run, on periods it was not fitted to."""
-    scores, nz = {}, test != 0
+def _backtest_origins(n: int, k: int, windows=5, min_train=6) -> list[int]:
+    """Training lengths to test from, newest first. Each is followed by k periods the model has not seen."""
+    last = n - k
+    if last < min_train:
+        return []
+    floor = max(min_train, n // 2)  # older tests still train on at least half the history
+    step = max(1, min(k, (last - floor) // (windows - 1)))
+    return [last - i * step for i in range(windows) if i == 0 or last - i * step >= floor]
+
+
+def _score_models(ser: pd.Series, k: int, freq: str, m: int):
+    """(scores, number of test windows). A model is compared only if it can run on every window."""
+    origins = _backtest_origins(len(ser), k)
+    if not origins:
+        return {}, 0
+    tests = [ser.iloc[o:o + k].to_numpy(dtype=float) for o in origins]
+    actual = np.concatenate(tests)
+    nz, errors = actual != 0, {}
     for key in available_models():
         try:
-            pred = _predict(train, len(test), freq, m, key)[0]
+            preds = [_predict(ser.iloc[:o], k, freq, m, key)[0] for o in origins]
         except Exception:
             continue
-        if np.isfinite(pred).all():
-            scores[key] = {"mae": float(np.mean(abs(test - pred))),
-                           "mape_pct": float(np.mean(abs(test[nz] - pred[nz]) / abs(test[nz])) * 100) if nz.any() else None}
-    return scores
+        if all(np.isfinite(p).all() for p in preds):
+            errors[key] = np.abs(actual - np.concatenate(preds)).reshape(len(origins), k)
+    scores = {}
+    for key, e in errors.items():
+        flat = e.ravel()
+        scores[key] = {"mae": float(flat.mean()), "worst_mae": float(e.mean(axis=1).max()),
+                       "mape_pct": float(np.mean(flat[nz] / np.abs(actual[nz])) * 100) if nz.any() else None,
+                       "beats_naive": int((e.mean(axis=1) < errors["naive"].mean(axis=1) - 1e-9).sum())}
+    return scores, len(origins)
 
 
 def forecast(ser: pd.Series, horizon: int, freq: str, m: int, model: str = "auto"):
     """Returns (forecast_df, backtest_dict_or_None). "auto" uses the model with the lowest backtest error.
     The model actually used is in forecast_df.attrs["model"]."""
     n, k = len(ser), max(3, min(horizon, len(ser) // 4, 24))
-    scores = {}
-    if n - k >= 6:
-        scores = _score_models(ser.iloc[:-k], ser.iloc[-k:].to_numpy(dtype=float), freq, m)
+    scores, windows = _score_models(ser, k, freq, m)
 
     wanted = [model] if model != "auto" else sorted(scores, key=lambda s: scores[s]["mae"]) or ["naive"]
     for used in wanted:  # a model that scored well can still fail on the full history: take the next one
@@ -686,6 +704,6 @@ def forecast(ser: pd.Series, horizon: int, freq: str, m: int, model: str = "auto
     bt = None
     if used in scores:
         mae, nmae = scores[used]["mae"], scores["naive"]["mae"]
-        bt = {"holdout_periods": k, "mae": mae, "naive_mae": nmae, "mape_pct": scores[used]["mape_pct"],
+        bt = {"holdout_periods": k, "windows": windows, "mae": mae, "naive_mae": nmae, "mape_pct": scores[used]["mape_pct"],
               "improvement_vs_naive_pct": (1 - mae / nmae) * 100 if nmae > 0 else None, "scores": scores}
     return fdf, bt

@@ -380,7 +380,8 @@ def render_forecast(ctx):
             if len(ser) < 8:
                 st.error(f"Only {len(ser)} periods of history - too little to forecast. Try a finer frequency.")
             else:
-                fdf, bt = A.forecast(ser, horizon, freq, m, model)
+                with st.spinner("Testing the models on past data…"):
+                    fdf, bt = A.forecast(ser, horizon, freq, m, model)
                 used = fdf.attrs["model"]
                 label = A.MODELS[used] + (" (chosen automatically)" if model == "auto" else "")
                 st.session_state.forecast = {"ser": ser, "fdf": fdf, "bt": bt, "target": tcol, "model": label, "used": used,
@@ -399,7 +400,7 @@ def render_forecast(ctx):
     if bt:
         m1, m2, m3 = st.columns(3)
         m1.metric("Backtest MAPE", "n/a" if bt["mape_pct"] is None else f"{bt['mape_pct']:.1f}%",
-                  help=f"Model re-fit without the last {bt['holdout_periods']} periods (your horizon, between 3 and 25% of history, at most 24), then scored on them.")
+                  help=f"Average over {bt['windows']} test(s): the model is re-fit on earlier data and scored on the next {bt['holdout_periods']} periods.")
         m2.metric("Backtest MAE", f"{bt['mae']:,.1f}")
         imp = bt["improvement_vs_naive_pct"]
         m3.metric("vs. naive 'repeat last value'", "n/a" if imp is None else f"{imp:+.0f}%",
@@ -414,10 +415,14 @@ def render_forecast(ctx):
         with st.expander("Model comparison"):
             table = pd.DataFrame([{"Model": A.MODELS[k], "MAE": round(x["mae"], 2),
                                    "MAPE %": None if x["mape_pct"] is None else round(x["mape_pct"], 1),
+                                   "Worst test MAE": round(x["worst_mae"], 2),
+                                   "Beat repeat-last": "—" if k == "naive" else f"{x['beats_naive']} of {bt['windows']}",
                                    "Used": "✓" if k == fc["used"] else ""} for k, x in bt["scores"].items()])
             st.dataframe(table.sort_values("MAE"), width="stretch", hide_index=True)
-            st.caption(f"Lower is better. All models are scored on the same last {bt['holdout_periods']} periods. "
-                       "Picking the winner on those periods makes its score somewhat optimistic.")
+            st.caption(f"Lower is better. All models are scored on the same {bt['windows']} past window(s) of "
+                       f"{bt['holdout_periods']} periods. Picking the winner on them makes its score somewhat optimistic.")
+            if bt["windows"] == 1:
+                st.warning("The history only allows one test, so this ranking may be down to chance.")
     ser, fdf = fc["ser"], fc["fdf"]
     fig = go.Figure()
     fig.add_trace(go.Scatter(x=ser.index, y=ser.values, mode="lines", name="History"))
