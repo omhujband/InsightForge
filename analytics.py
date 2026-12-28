@@ -773,3 +773,49 @@ def forecast_checks(ser: pd.Series, horizon: int, m: int, bt: dict | None) -> di
     if not reasons:
         reasons = [f"Past tests were close: typically off by {bt['mae'] / bt['scale'] if bt['scale'] else 0:.0%}."]
     return {"rating": rating, "reasons": reasons, "notes": notes}
+
+
+def group_forecasts(df, date_col, target, group_col, total: pd.Series, horizon, freq, m, agg="sum",
+                    model="auto", max_groups=10) -> dict:
+    """Forecast each region, product etc. on its own, over the same periods as the total forecast."""
+    names = df[group_col].astype(object).where(df[group_col].notna(), "(missing)").astype(str)
+    dates, values = as_datetime(df, date_col), pd.to_numeric(df[target], errors="coerce")
+    ok = dates.notna() & values.notna()
+    ranked = values[ok].abs().groupby(names[ok]).sum().sort_values(ascending=False)
+    groups = [(g, names == g) for g in ranked.index[:max_groups]]
+    rest = ranked.index[max_groups:]
+    if len(rest) and agg == "sum":
+        groups.append((f"Other ({len(rest)} groups)", names.isin(rest)))
+    last, ahead = f"Last {horizon}", f"Next {horizon}"
+    combine = np.sum if agg == "sum" else np.mean
+    rows, parts = [], {}
+    for label, mask in groups:
+        mine = ok & mask
+        counts = pd.Series(1, index=pd.DatetimeIndex(dates[mine])).sort_index().resample(freq).count()
+        counts = counts.reindex(total.index, fill_value=0)
+        row = {group_col: label, last: None, ahead: None, "Change %": None, "Model": "—", "Reliability": "Not enough data"}
+        rows.append(row)
+        if not counts.sum():
+            continue
+        ser = build_series(df[mask], date_col, target, freq, agg, drop_partial=False).reindex(total.index)
+        ser = ser.fillna(0.0) if agg == "sum" else ser.interpolate().ffill()
+        first = counts[counts > 0].index[0]  # periods before a group's first row are not real zeros
+        ser = ser.loc[first:]
+        ser.attrs = {"empty": int((counts.loc[first:] == 0).sum())}
+        if len(ser) >= horizon:
+            row[last] = round(float(combine(ser.iloc[-horizon:])), 2)
+        if len(ser) < 8:
+            continue
+        try:
+            fdf, bt = forecast(ser, horizon, freq, m, model)
+        except Exception:
+            row["Reliability"] = "Model could not run"
+            continue
+        row[ahead] = round(float(combine(fdf["yhat"])), 2)
+        if row[last]:
+            row["Change %"] = round((row[ahead] - row[last]) / abs(row[last]) * 100, 1)
+        row["Model"] = MODELS[fdf.attrs["model"]]
+        row["Reliability"] = forecast_checks(ser, horizon, m, bt)["rating"]
+        parts[label] = (ser, fdf)
+    return {"column": group_col, "table": pd.DataFrame(rows), "series": parts, "agg": agg,
+            "left_out": len(rest) if agg != "sum" else 0}

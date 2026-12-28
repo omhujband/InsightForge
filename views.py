@@ -356,6 +356,35 @@ def render_cleaning(ctx):
 
 
 # ----------------------------------------------------------------------------- forecast
+def _forecast_figure(ser, fdf, title):
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=ser.index, y=ser.values, mode="lines", name="History"))
+    fig.add_trace(go.Scatter(x=fdf["ds"], y=fdf["yhat_upper"], mode="lines", line=dict(width=0), showlegend=False))
+    fig.add_trace(go.Scatter(x=fdf["ds"], y=fdf["yhat_lower"], mode="lines", fill="tonexty", line=dict(width=0),
+                             fillcolor="rgba(166,83,60,0.18)", name="Interval"))
+    fig.add_trace(go.Scatter(x=fdf["ds"], y=fdf["yhat"], mode="lines+markers", name="Forecast"))
+    fig.update_layout(template=T, title=title)
+    return fig
+
+
+def _render_group_forecasts(g):
+    st.subheader(f"Forecast by {g['column']}")
+    st.dataframe(g["table"], width="stretch", hide_index=True)
+    total = "totals" if g["agg"] == "sum" else "averages"
+    st.caption(f"'Last' and 'Next' are {total} over that many periods. Each {g['column']} is forecast on its own, "
+               "so they will not add up exactly to the overall forecast. Smaller groups are usually less reliable."
+               + (f" {g['left_out']} smaller group(s) are not shown." if g["left_out"] else ""))
+    if not g["series"]:
+        st.info(f"No {g['column']} has enough history to forecast.")
+        return
+    pick = st.selectbox("Show chart for", list(g["series"]), key="fc_group_pick")
+    ser, fdf = g["series"][pick]
+    st.plotly_chart(_forecast_figure(ser, fdf, f"Forecast: {pick}"), width="stretch", key="fc_group_chart")
+    every = pd.concat([f.assign(**{g["column"]: k}) for k, (_, f) in g["series"].items()], ignore_index=True)
+    st.download_button("⬇ Download all group forecasts CSV", every.to_csv(index=False), "group_forecasts.csv",
+                       "text/csv", key="fc_group_csv")
+
+
 def render_forecast(ctx):
     roles = A.infer_roles(ctx.df)
     dates = [c for c, r in roles.items() if r == "datetime"]
@@ -373,6 +402,7 @@ def render_forecast(ctx):
     model = d[1].selectbox("Model", ["auto", *A.available_models()], key="fc_model",
                            format_func=lambda k: A.MODELS.get(k, "Auto (most accurate on past data)"))
     drop_partial = d[2].checkbox("Drop incomplete first/last periods", value=True, key="fc_drop")
+    split = st.selectbox("Also forecast each (optional)", ["None", *A.item_columns(ctx.df, max_items=200)], key="fc_split")
     if st.button("🔮 Generate forecast", key="fc_go"):
         freq, m = A.FREQS[freq_name]
         try:
@@ -382,11 +412,13 @@ def render_forecast(ctx):
             else:
                 with st.spinner("Testing the models on past data…"):
                     fdf, bt = A.forecast(ser, horizon, freq, m, model)
+                    groups = None if split == "None" else A.group_forecasts(
+                        ctx.df, dcol, tcol, split, ser, horizon, freq, m, agg, model)
                 used = fdf.attrs["model"]
                 label = A.MODELS[used] + (" (chosen automatically)" if model == "auto" else "")
                 st.session_state.forecast = {"ser": ser, "fdf": fdf, "bt": bt, "target": tcol, "model": label, "used": used,
                                              "dataset": ctx.name, "freq": freq_name, "horizon": horizon,
-                                             "checks": A.forecast_checks(ser, horizon, m, bt)}
+                                             "checks": A.forecast_checks(ser, horizon, m, bt), "groups": groups}
         except Exception as exc:
             st.error(f"Forecast failed: {exc}")
     fc = st.session_state.get("forecast")
@@ -427,16 +459,11 @@ def render_forecast(ctx):
             if bt["windows"] == 1:
                 st.warning("The history only allows one test, so this ranking may be down to chance.")
     ser, fdf = fc["ser"], fc["fdf"]
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(x=ser.index, y=ser.values, mode="lines", name="History"))
-    fig.add_trace(go.Scatter(x=fdf["ds"], y=fdf["yhat_upper"], mode="lines", line=dict(width=0), showlegend=False))
-    fig.add_trace(go.Scatter(x=fdf["ds"], y=fdf["yhat_lower"], mode="lines", fill="tonexty", line=dict(width=0),
-                             fillcolor="rgba(166,83,60,0.18)", name="Interval"))
-    fig.add_trace(go.Scatter(x=fdf["ds"], y=fdf["yhat"], mode="lines+markers", name="Forecast"))
-    fig.update_layout(template=T, title=f"Forecast: {fc['target']}")
-    st.plotly_chart(fig, width="stretch")
+    st.plotly_chart(_forecast_figure(ser, fdf, f"Forecast: {fc['target']}"), width="stretch", key="fc_chart")
     st.dataframe(fdf, width="stretch")
     st.download_button("⬇ Download forecast CSV", fdf.to_csv(index=False), "forecast.csv", "text/csv")
+    if fc["groups"]:
+        _render_group_forecasts(fc["groups"])
 
 
 # ----------------------------------------------------------------------------- root cause

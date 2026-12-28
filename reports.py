@@ -51,6 +51,8 @@ def build_text_report(name: str, df: pd.DataFrame, items: dict | None = None) ->
         checks = fc["checks"]
         L.append(f"Reliability: {checks['rating']}")
         L += [f"- {x}" for x in checks["reasons"] + checks["notes"]]
+        if fc["groups"]:
+            L += ["", f"Forecast by {fc['groups']['column']}:", _df_text(fc["groups"]["table"])]
     if "cleaning" in items:
         L += ["", "=== DATA CLEANING LOG"] + [f"- {x}" for x in items["cleaning"]]
     if "sql" in items:
@@ -84,9 +86,9 @@ def _md(text: str) -> str:
     return t.replace("\n", "<br/>")
 
 
-def _table(df: pd.DataFrame, max_rows=25, max_cols=6, small=True):
+def _table(df: pd.DataFrame, max_rows=25, max_cols=6, small=True, max_chars=18):
     view = df.iloc[:max_rows, :max_cols]
-    cells = [[str(c)[:18] for c in view.columns]] + [[_latin(v)[:18] for v in row] for row in view.to_numpy()]
+    cells = [[str(c)[:18] for c in view.columns]] + [[_latin(v)[:max_chars] for v in row] for row in view.to_numpy()]
     t = Table(cells, repeatRows=1)
     t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.25, colors.grey), ("FONTSIZE", (0, 0), (-1, -1), 8 if small else 9),
                            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#EADCCB"))]))
@@ -99,8 +101,8 @@ def build_pdf_report(name: str, df: pd.DataFrame, items: dict | None = None) -> 
     p = lambda text, style="Normal": Paragraph(_md(text), S[style])  # noqa: E731
     story = [p("InsightForge - AI Data Analyst Report", "Title"), p(time.strftime("Generated %Y-%m-%d %H:%M")), Spacer(1, 10)]
 
-    def df_block(d: pd.DataFrame):
-        t, cut, view = _table(d)
+    def df_block(d: pd.DataFrame, max_chars=18):
+        t, cut, view = _table(d, max_chars=max_chars)
         story.append(t)
         if cut:
             story.append(p(f"(showing {len(view)} rows x {view.shape[1]} columns of {len(d)} x {d.shape[1]})"))
@@ -145,6 +147,9 @@ def build_pdf_report(name: str, df: pd.DataFrame, items: dict | None = None) -> 
         fdf["ds"] = fdf["ds"].dt.strftime("%Y-%m-%d")
         story.append(Spacer(1, 4))
         df_block(fdf.round(1))
+        if fc["groups"]:
+            story += [Spacer(1, 8), p(f"Forecast by {fc['groups']['column']}", "Heading3")]
+            df_block(fc["groups"]["table"].fillna("-"), max_chars=22)
         n += 1
     if "cleaning" in items:
         story += [Spacer(1, 12), p(f"{n}. Data cleaning log", "Heading2"), p("\n".join(f"- {x}" for x in items["cleaning"]))]
