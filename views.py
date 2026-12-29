@@ -67,6 +67,82 @@ def render_column_types(name, raw, df):
             st.rerun()
 
 
+# ----------------------------------------------------------------------------- chart builder
+def _partial_periods(full_dates, start, end, code):
+    """Weeks, months, quarters or years only partly covered by the data or cut short by the date filter."""
+    out = set(A.incomplete_periods(full_dates, "MS" if code == "M" else code))
+    if code != "D":
+        if start is not None and start > full_dates.min().normalize() and start > start.to_period(code).start_time:
+            out.add(start.to_period(code))
+        if end is not None and end < full_dates.max().normalize() and end < end.to_period(code).end_time.normalize():
+            out.add(end.to_period(code))
+    return out
+
+
+def _render_chart_builder(full, df, roles, dcol, start, end, name):
+    """`df` is the filtered data; `full` is only used to tell which periods are partly covered."""
+    st.subheader("Chart builder")
+    nums = [c for c, r in roles.items() if r == "numeric"]
+    dates = [c for c, r in roles.items() if r == "datetime"]
+    cats = [c for c, r in roles.items() if r in ("categorical", "boolean")]
+    few = [c for c in nums if df[c].nunique() <= 30]  # e.g. year or star rating: usable as groups too
+
+    kind = st.selectbox("Chart type", ["Bar", "Line", "Pie", "Box", "Scatter", "Histogram"], key=f"cb_kind_{name}")
+    a, b, c = st.columns(3)
+    key = f"cb_{name}_{kind}"
+    y, agg, period, split = None, "Total", None, None
+
+    if kind in ("Bar", "Line", "Pie"):
+        groups = {"Bar": cats + dates + few, "Line": dates + few, "Pie": cats + few}[kind]
+        if not groups:
+            st.info(f"This data has no column suitable for a {kind.lower()} chart.")
+            return
+        x = a.selectbox("Over" if kind == "Line" else "Group by", groups, key=f"{key}_x")
+        values = [v for v in nums if v != x and (kind != "Pie" or A.is_additive(v))]
+        value = b.selectbox("Value", ["Row count", *values], index=1 if values else 0, key=f"{key}_y")
+        y = None if value == "Row count" else value
+        if y and kind != "Pie":
+            options = list(charts.AGGS)
+            agg = c.selectbox("Summary", options, index=0 if A.metric_agg(y) == "sum" else 1, key=f"{key}_agg_{y}")
+        if x in dates:
+            period = st.selectbox("Group dates by", list(charts.PERIODS), key=f"{key}_period")
+    elif kind == "Box":
+        if not nums:
+            st.info("A box plot needs a numeric column.")
+            return
+        y = a.selectbox("Value", nums, key=f"{key}_y")
+        group = b.selectbox("Group by", ["(no grouping)", *[v for v in cats + few if v != y]], key=f"{key}_x")
+        x = y if group == "(no grouping)" else group
+    else:
+        if len(nums) < (2 if kind == "Scatter" else 1):
+            st.info("A scatter plot needs two numeric columns." if kind == "Scatter"
+                    else "A histogram needs a numeric column.")
+            return
+        x = a.selectbox("X axis" if kind == "Scatter" else "Value", nums, key=f"{key}_x")
+        if kind == "Scatter":
+            y = b.selectbox("Y axis", [v for v in nums if v != x], key=f"{key}_y")
+
+    if kind != "Pie":
+        splits = [v for v in cats if v != x and df[v].nunique() <= 10]
+        chosen = st.selectbox("Split by (colour)", ["(none)", *splits], key=f"{key}_split")
+        split = None if chosen == "(none)" else chosen
+
+    fig, notes = charts.custom_chart(df, kind, x, y, agg, split, period)
+    if fig is not None:
+        st.plotly_chart(fig, width="stretch", key="cb_chart")
+    if period and (y is None or agg == "Total"):
+        code = charts.PERIODS[period]
+        chosen_dates = A.naive_dates(df, x).dropna()
+        limits = (start, end) if x == dcol else (None, None)  # the date filter applies to its own column only
+        partial = _partial_periods(A.naive_dates(full, x).dropna(), *limits, code)
+        shown = sorted(partial & set(chosen_dates.dt.to_period(code)))
+        if shown:
+            notes.append("Partly covered, so its total is expected to be lower: "
+                         + ", ".join(A.period_label(p, code) for p in shown) + ".")
+    for note in notes:
+        st.caption(note)
+
+
 # ----------------------------------------------------------------------------- dashboard
 def _reset_filters(name):
     for key in [k for k in st.session_state if str(k).startswith((f"flt_{name}_", f"range_{name}_"))]:
@@ -201,6 +277,7 @@ def render_dashboard(ctx):
         full_dates = A.naive_dates(full, dcol).dropna()
         if not full_dates.empty:
             _render_growth(base, df, full_dates, dcol, start, end, nums, k)
+    _render_chart_builder(full, df, roles, dcol, start, end, k)
     with st.expander("👀 Preview data"):
         st.dataframe(df.head(100), width="stretch")
     with st.expander("📋 Column profile (inferred roles)"):
