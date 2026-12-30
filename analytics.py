@@ -1099,3 +1099,17 @@ def customer_segments(df: pd.DataFrame, customer: str, date_col: str, value: str
     t = t.sort_values("Total spent", ascending=False).rename_axis(customer).reset_index()
     t["Last purchase"] = t["Last purchase"].dt.date
     return t, s.reset_index(), as_of
+
+
+def what_if(revenue: float, units: float, price_pct: float, qty_pct: float, elasticity: float = 0.0,
+            other: float = 0.0) -> dict:
+    """Revenue after changing price and quantity by a percentage. `revenue` and `units` are the part being changed,
+    `other` is revenue that stays as it is. Elasticity is the % change in units caused by a +1% price change."""
+    p = price_pct / 100
+    reaction = max(-1.0, elasticity * p)  # units cannot fall below zero
+    q = (1 + qty_pct / 100) * (1 + reaction) - 1
+    new_part = revenue * (1 + p) * (1 + q)
+    return {"before": revenue + other, "after": new_part + other, "change": new_part - revenue,
+            "price_effect": revenue * p, "qty_effect": revenue * q, "combined_effect": revenue * p * q,
+            "units_before": units, "units_after": units * (1 + q), "qty_pct": q * 100,
+            "breakeven_qty_pct": (1 / (1 + p) - 1) * 100 if p > -1 else None}

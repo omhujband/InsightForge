@@ -939,14 +939,100 @@ def _render_segments(ctx, roles):
                        "text/csv", key="seg_csv")
 
 
+def _reset_what_if(name):
+    for key in ("wi_price", "wi_qty", "wi_elast"):
+        st.session_state.pop(f"{key}_{name}", None)
+
+
+def _render_what_if(ctx, roles):
+    name, df = ctx.name, ctx.df
+    nums = [c for c, r in roles.items() if r == "numeric" and A.is_additive(c)]
+    money = sorted((c for c in nums if not A.is_quantity(c)),
+                   key=lambda c: 0 if re.search(r"revenue|sales|amount", c, re.I) else 1)
+    qtys = sorted((c for c, r in roles.items() if r == "numeric" and A.is_additive(c)),
+                  key=lambda c: 0 if A.is_quantity(c) else 1)
+    if not money or len(qtys) < 2:
+        st.info("A what-if needs a revenue column and a quantity column.")
+        return
+    a, b, c = st.columns(3)
+    rev = a.selectbox("Revenue column", money, key=f"wi_rev_{name}")
+    options = [q for q in qtys if q != rev]
+    qty = b.selectbox("Quantity column", options, key=f"wi_units_{name}")
+    if not A.is_quantity(qty):
+        st.caption(f"Check that `{qty}` really is the number of units sold.")
+
+    rows = pd.Series(True, index=df.index)
+    dates = [x for x, r in roles.items() if r == "datetime"]
+    basis = {"All data": None}
+    if dates:
+        dcol = dates[0] if len(dates) == 1 else st.selectbox("Date column", dates, key=f"wi_date_{name}")
+        for label, code in (("month", "M"), ("quarter", "Q"), ("year", "Y")):
+            periods, partial = A.list_periods(df, dcol, code)
+            full = [p for p in periods if p not in partial]
+            if full:
+                basis[f"Latest complete {label} ({A.period_label(full[-1], code)})"] = (full[-1], code)
+    picked = c.selectbox("Starting point", list(basis), key=f"wi_basis_{name}")
+    if basis[picked]:
+        period, code = basis[picked]
+        rows &= A.naive_dates(df, dcol).dt.to_period(code) == period
+
+    d = pd.DataFrame({"rev": pd.to_numeric(df[rev], errors="coerce"), "qty": pd.to_numeric(df[qty], errors="coerce")})
+    ok = rows & d["rev"].notna() & d["qty"].notna()
+    target = ok
+    items = A.item_columns(df, max_items=200)
+    if items:
+        x, y = st.columns(2)
+        item = x.selectbox("Change only one (optional)", ["Everything", *items], key=f"wi_item_{name}")
+        if item != "Everything":
+            labels = A.clean_labels(df[item])
+            one = y.selectbox(f"Which {item}?", sorted(labels[ok].unique()), key=f"wi_one_{name}_{item}")
+            target = ok & (labels == one)
+    revenue, units = float(d.loc[target, "rev"].sum()), float(d.loc[target, "qty"].sum())
+    if revenue <= 0 or units <= 0:
+        st.info("This selection has no positive revenue and units to change.")
+        return
+
+    s1, s2, s3 = st.columns(3)
+    price_pct = s1.slider("Price change %", -50, 50, 0, key=f"wi_price_{name}")
+    qty_pct = s2.slider("Quantity change %", -50, 100, 0, key=f"wi_qty_{name}")
+    elasticity = s3.slider("Customer price sensitivity", -3.0, 0.0, 0.0, 0.1, key=f"wi_elast_{name}",
+                           help="Your assumption. -1.5 means a 10% price rise loses 15% of units. 0 means no reaction.")
+    st.button("Reset", key="wi_reset", on_click=_reset_what_if, args=(name,))
+    other = float(d.loc[ok & ~target, "rev"].sum())
+    w = A.what_if(revenue, units, price_pct, qty_pct, elasticity, other)
+
+    m = st.columns(3)
+    m[0].metric("Revenue now", f"{w['before']:,.0f}")
+    m[1].metric("Revenue after", f"{w['after']:,.0f}",
+                f"{w['change']:+,.0f} ({w['change'] / w['before']:+.1%})" if w["before"] and w["change"] else None)
+    m[2].metric("Units changed", f"{w['units_after']:,.0f}", f"{w['qty_pct']:+.1f}%" if w["qty_pct"] else None)
+    st.markdown(f"Price effect **{w['price_effect']:+,.0f}**, quantity effect **{w['qty_effect']:+,.0f}**, "
+                f"both together **{w['combined_effect']:+,.0f}**.")
+    if price_pct and w["breakeven_qty_pct"] is not None:
+        st.info(f"Break-even: at a {price_pct:+d}% price, revenue stays the same if units change by "
+                f"{w['breakeven_qty_pct']:+.1f}%.")
+
+    steps = [-10, -5, 0, 5, 10]
+    grid = pd.DataFrame([[A.what_if(revenue, units, p, q, 0.0, other)["after"] for q in steps] for p in steps],
+                        index=[f"Price {p:+d}%" for p in steps], columns=[f"Units {q:+d}%" for q in steps])
+    st.markdown("**Revenue for common combinations** (price sensitivity not applied)")
+    st.dataframe(grid.style.format("{:,.0f}"), width="stretch")
+    skipped = int((rows & ~ok).sum())
+    st.caption("This is arithmetic on your past sales, not a prediction. Every unit's price changes by the same "
+               "percentage, existing discounts are kept, and costs and profit are not included."
+               + (f" {skipped:,} row(s) with missing values are left out." if skipped else ""))
+
+
 def render_templates(ctx):
     st.caption("Ready-made business analyses. They are calculated from your data, without AI.")
     roles = A.infer_roles(ctx.df)
-    t1, t2 = st.tabs(["80/20 contributors", "Customer segments"])
+    t1, t2, t3 = st.tabs(["80/20 contributors", "Customer segments", "What-if"])
     with t1:
         _render_pareto(ctx, roles)
     with t2:
         _render_segments(ctx, roles)
+    with t3:
+        _render_what_if(ctx, roles)
 
 
 # ----------------------------------------------------------------------------- statistics
