@@ -522,15 +522,29 @@ def render_sql(ctx):
 # ----------------------------------------------------------------------------- cleaning
 def render_cleaning(ctx):
     st.caption("Review what would change, choose the steps, then apply. Your original data is never modified.")
+    quality = A.quality_report(ctx.df)
+    st.subheader("Data quality")
+    a, b = st.columns([1, 3])
+    a.metric("Quality score", f"{quality['score']} / 100",
+             help="Weighted average of the five checks. In each check, every 1% of affected values costs 4 points. "
+                  "It is a guide to tidiness, not proof that the values are correct.")
+    a.caption(f"Rating: **{quality['grade']}**")
+    b.dataframe(quality["checks"], width="stretch", hide_index=True)
+    if not quality["columns"].empty:
+        with st.expander("Type and outlier checks by column", expanded=True):
+            st.dataframe(quality["columns"], width="stretch", hide_index=True)
+    st.subheader("Cleaning steps")
     actions = A.propose_cleaning(ctx.df)
     if not actions:
-        st.success("No issues found: no padded text, placeholders, duplicates or missing values.")
+        st.success("Nothing to clean automatically.")
         return
     chosen = [a.key for a in actions
               if st.checkbox(f"{a.title}  — **{a.count:,}** affected", value=a.default, key=f"clean_{ctx.name}_{a.key}")]
     if st.button("🧹 Apply selected steps", key="clean_apply"):
         before = int(ctx.df.isna().sum().sum())
         cleaned, log = A.apply_cleaning(ctx.df, chosen)
+        score_after = A.quality_report(cleaned)["score"]
+        log.append(f"Data quality score: {quality['score']} before, {score_after} after")
         st.session_state.cleaning[ctx.name] = {"df": cleaned, "log": log, "before": before,
                                                "after": int(cleaned.isna().sum().sum()),
                                                "rows": (len(ctx.df), len(cleaned))}

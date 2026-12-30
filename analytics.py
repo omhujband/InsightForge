@@ -443,6 +443,116 @@ def _date_text_cols(df):
             and df[c].notna().any()]
 
 
+def _canonical_spelling(s: pd.Series):
+    """(trimmed values, most common spelling of each), treating case and repeated spaces as the same value."""
+    text = s[s.notna() & ~_placeholder_mask(s)].astype(str).str.strip()
+    keys = text.str.replace(r"\s+", " ", regex=True).str.casefold()
+    common = text.groupby(keys).agg(lambda g: g.value_counts().index[0])
+    return text, keys.map(common)
+
+
+def _spelling_cols(df):
+    overrides = df.attrs.get("role_overrides", {})
+    return [c for c in _text_cols(df) if not _ID_NAME_RE.search(str(c)) and overrides.get(c) != "id"]
+
+
+def _extreme_bounds(df) -> dict:
+    """{column: (low, high, count)} for numeric columns with values more than 3 x IQR outside the middle half."""
+    out = {}
+    for c, role in infer_roles(df).items():
+        if role != "numeric" or not pd.api.types.is_numeric_dtype(df[c]) or pd.api.types.is_bool_dtype(df[c]):
+            continue
+        s = df[c].dropna()
+        if s.empty:
+            continue
+        q1, q3 = s.quantile(0.25), s.quantile(0.75)
+        if q3 > q1:
+            lo, hi = q1 - 3 * (q3 - q1), q3 + 3 * (q3 - q1)
+            n = int(((s < lo) | (s > hi)).sum())
+            if n:
+                out[c] = (float(lo), float(hi), n)
+    return out
+
+
+_NON_NEGATIVE_RE = re.compile(r"qty|quantity|units|price|^age$|_age$", re.I)
+
+
+def quality_report(df: pd.DataFrame) -> dict:
+    """Data quality score out of 100, the five checks behind it, and column-level type and outlier findings."""
+    findings = []
+    note = lambda col, issue, n, tip: findings.append(  # noqa: E731
+        {"Column": str(col), "Issue": issue, "Values": int(n), "What to do": tip})
+    missing = sum(int((df[c].isna() | _placeholder_mask(df[c])).sum()) if is_text(df[c]) else int(df[c].isna().sum())
+                  for c in df.columns)
+
+    inconsistent, text_cells = 0, 0
+    spelling = set(_spelling_cols(df))
+    for c in _text_cols(df):
+        nn = df[c][df[c].notna() & ~_placeholder_mask(df[c])].astype(str)
+        text_cells += len(nn)
+        if c in spelling:
+            text, common = _canonical_spelling(df[c])
+            variants = int((text != common).sum())
+            if variants:
+                note(c, "Same value spelled differently", variants, "Tick the spelling step below")
+        else:
+            common = nn.str.strip()
+        padded = int((nn != nn.str.strip()).sum())
+        inconsistent += int((nn != common).sum())
+        if padded:
+            note(c, "Extra spaces around text", padded, "Tick the trim step below")
+
+    invalid, typed_cells = 0, 0
+    numeric_text, date_text = set(_numeric_text_cols(df)), set(_date_text_cols(df))
+    for c in df.columns:
+        s = df[c]
+        if is_text(s):
+            if df.attrs.get("role_overrides", {}).get(c) in ("id", "categorical") or _ID_NAME_RE.search(str(c)):
+                continue
+            nn = s[s.notna() & ~_placeholder_mask(s)].astype(str).str.strip()
+            if nn.empty:
+                continue
+            numbers, dated = _to_number(nn), nn.str.match(_DATE_RE)
+            if dated.mean() >= 0.6:
+                kind, bad = "date", int(pd.to_datetime(nn, errors="coerce", format="mixed").isna().sum())
+            elif numbers.notna().mean() >= 0.6:
+                kind, bad = "number", int(numbers.isna().sum())
+            else:
+                continue
+            typed_cells += len(nn)
+            invalid += bad
+            if c in numeric_text or c in date_text:
+                note(c, f"{kind.title()}s stored as text", len(nn), "Tick the convert step below")
+            if bad:
+                note(c, f"Values that are not a valid {kind}", bad, "Correct them in the source file")
+        else:
+            typed_cells += int(s.notna().sum())
+            if pd.api.types.is_numeric_dtype(s) and _NON_NEGATIVE_RE.search(str(c)):
+                negative = int((s < 0).sum())
+                if negative:
+                    invalid += negative
+                    note(c, "Negative values where none are expected", negative, "Check for returns or entry errors")
+
+    bounds = _extreme_bounds(df)
+    for c, (lo, hi, n) in bounds.items():
+        note(c, f"Extreme values (outside {lo:,.6g} to {hi:,.6g})", n, "Check they are real before capping")
+    numeric_cells = sum(int(df[c].notna().sum()) for c, r in infer_roles(df).items() if r == "numeric")
+    extreme = sum(b[2] for b in bounds.values())
+
+    share = lambda bad, total: bad / total if total else 0.0  # noqa: E731
+    rows = [("Completeness", 30, share(missing, df.size), f"{missing:,} missing or placeholder cells"),
+            ("Consistency", 25, share(inconsistent, text_cells), f"{inconsistent:,} untidy text cells"),
+            ("Validity", 20, share(invalid, typed_cells), f"{invalid:,} invalid numbers or dates"),
+            ("Uniqueness", 15, share(int(df.duplicated().sum()), len(df)), f"{int(df.duplicated().sum()):,} duplicate rows"),
+            ("Outliers", 10, share(extreme, numeric_cells), f"{extreme:,} extreme values")]
+    points = [max(0.0, 100 - 400 * s) for _, _, s, _ in rows]  # each 1% affected costs 4 points
+    score = int(sum(w * p for (_, w, _, _), p in zip(rows, points)) / 100)
+    return {"score": score, "grade": "Good" if score >= 90 else "Fair" if score >= 70 else "Poor",
+            "checks": pd.DataFrame([{"Check": name, "Score": round(p), "Weight %": w, "Found": found}
+                                    for (name, w, _, found), p in zip(rows, points)]),
+            "columns": pd.DataFrame(findings, columns=["Column", "Issue", "Values", "What to do"])}
+
+
 def propose_cleaning(df: pd.DataFrame) -> list[CleaningAction]:
     text = _text_cols(df)
     padded = sum(int((df[c].dropna().astype(str) != df[c].dropna().astype(str).str.strip()).sum()) for c in text)
@@ -450,14 +560,21 @@ def propose_cleaning(df: pd.DataFrame) -> list[CleaningAction]:
     dups = int(df.duplicated().sum())
     num_missing = sum(int(df[c].isna().sum()) for c in df.columns if pd.api.types.is_numeric_dtype(df[c]))
     cat_missing = sum(int(df[c].isna().sum()) for c in text)
+    spellings = 0
+    for c in _spelling_cols(df):
+        values, common = _canonical_spelling(df[c])
+        spellings += int((values != common).sum())
+    extreme = sum(b[2] for b in _extreme_bounds(df).values())
     actions = [
         CleaningAction("strip", "Trim leading/trailing spaces in text cells", padded, True),
         CleaningAction("placeholders", "Turn placeholders (N/A, null, none, nan, ?, empty) into real missing values", placeholders, True),
+        CleaningAction("case", "Use one spelling for values that differ only in capitals or spacing", spellings, False),
         CleaningAction("numeric_text", f"Convert text columns that are really numbers: {', '.join(_numeric_text_cols(df)) or 'none'}", len(_numeric_text_cols(df)), True),
         CleaningAction("dates", f"Convert text columns that are really dates: {', '.join(_date_text_cols(df)) or 'none'}", len(_date_text_cols(df)), True),
         CleaningAction("dups", "Remove exact duplicate rows", dups, True),
         CleaningAction("fill_num", "Fill missing numeric values with the column median (imputation - changes statistics)", num_missing, False),
         CleaningAction("fill_cat", "Fill missing text values with 'Unknown' (keeps missingness visible)", cat_missing, False),
+        CleaningAction("cap_outliers", "Cap extreme numbers to the 3 x IQR limits (changes totals - check they are errors first)", extreme, False),
     ]
     return [a for a in actions if a.count > 0]
 
@@ -479,6 +596,14 @@ def apply_cleaning(df: pd.DataFrame, keys: list[str]):
             n += int(m.sum())
             out.loc[m, c] = np.nan
         log.append(f"Replaced {n} placeholder cells with missing values")
+    if "case" in keys:
+        n = 0
+        for c in _spelling_cols(out):
+            values, common = _canonical_spelling(out[c])
+            changed = common[values != common]
+            out.loc[changed.index, c] = changed
+            n += len(changed)
+        log.append(f"Unified the spelling of {n} cells")
     if "numeric_text" in keys:
         for c in _numeric_text_cols(out):
             out[c] = _to_number(out[c])
@@ -491,6 +616,12 @@ def apply_cleaning(df: pd.DataFrame, keys: list[str]):
         n = int(out.duplicated().sum())
         out = out.drop_duplicates().reset_index(drop=True)
         log.append(f"Removed {n} duplicate rows")
+    if "cap_outliers" in keys:
+        for c, (lo, hi, n) in _extreme_bounds(out).items():
+            if pd.api.types.is_integer_dtype(out[c]):
+                lo, hi = int(np.ceil(lo)), int(np.floor(hi))
+            out[c] = out[c].clip(lo, hi)
+            log.append(f"Capped {n} extreme values in '{c}' to {lo:,.6g} .. {hi:,.6g}")
     if "fill_num" in keys:
         for c in out.columns:
             if pd.api.types.is_numeric_dtype(out[c]) and out[c].isna().any():
