@@ -18,6 +18,7 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import PageBreak, Paragraph, Preformatted, SimpleDocTemplate, Spacer, Table, TableStyle
 
 import analytics as A
+import report_charts as C
 
 LABELS = {"analyses": "AI analyses", "forecast": "Forecast", "cleaning": "Data cleaning log",
           "sql": "SQL query", "root_cause": "Root-cause analysis", "rag": "Document Q&A"}
@@ -107,6 +108,10 @@ def build_pdf_report(name: str, df: pd.DataFrame, items: dict | None = None) -> 
         if cut:
             story.append(p(f"(showing {len(view)} rows x {view.shape[1]} columns of {len(d)} x {d.shape[1]})"))
 
+    def chart(drawing):  # None means there is nothing sensible to draw
+        if drawing is not None:
+            story.extend([Spacer(1, 6), drawing, Spacer(1, 4)])
+
     meta = Table([[k, v] for k, v in _meta(name, df)], colWidths=[110, 330])
     meta.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.25, colors.lightgrey),
                               ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#F1E7DA"))]))
@@ -114,6 +119,7 @@ def build_pdf_report(name: str, df: pd.DataFrame, items: dict | None = None) -> 
     kpis = A.kpi_candidates(df)
     if kpis:
         story += [p("Key metrics", "Heading3"), p("\n".join(f"- {k}: {v:,.2f}" for k, v in kpis))]
+    chart(C.trend_chart(df))
     story += [Spacer(1, 6), p("Column profile", "Heading3")]
     prof = A.column_profile(df)[["Column", "Role", "Dtype", "Missing %", "Unique", "Example"]]
     t, cut, _ = _table(prof, max_rows=40, max_cols=6)
@@ -124,6 +130,7 @@ def build_pdf_report(name: str, df: pd.DataFrame, items: dict | None = None) -> 
         story += [PageBreak() if i == 1 else Spacer(1, 14), p(f"{n}. AI analysis {i}", "Heading2"),
                   p(f"**Question:** {o.question}"), Spacer(1, 4), p("Computed result", "Heading3")]
         df_block(o.result) if isinstance(o.result, pd.DataFrame) else story.append(p(o.result))
+        chart(C.result_chart(o.result))
         story += [Spacer(1, 4), p("Method (code that was executed)", "Heading3"),
                   Preformatted("\n".join(textwrap.fill(ln, 95) for ln in o.code.splitlines()), S["Code"])]
         if o.insights:
@@ -143,6 +150,7 @@ def build_pdf_report(name: str, df: pd.DataFrame, items: dict | None = None) -> 
             story.append(p(f"Backtest over {bt['windows']} window(s) of {bt['holdout_periods']} periods: MAE {bt['mae']:,.1f}"
                            + (f", MAPE {bt['mape_pct']:.1f}%" if bt["mape_pct"] is not None else "")
                            + (f"; {imp:+.0f}% vs a naive 'repeat last value' forecast." if imp is not None else ".")))
+        chart(C.forecast_chart(fc["ser"], fc["fdf"], f"Forecast: {fc['target']}"))
         fdf = fc["fdf"].copy()
         fdf["ds"] = fdf["ds"].dt.strftime("%Y-%m-%d")
         story.append(Spacer(1, 4))
@@ -155,12 +163,14 @@ def build_pdf_report(name: str, df: pd.DataFrame, items: dict | None = None) -> 
         story += [Spacer(1, 12), p(f"{n}. Data cleaning log", "Heading2"), p("\n".join(f"- {x}" for x in items["cleaning"]))]
         n += 1
     if "sql" in items:
-        story += [Spacer(1, 12), p(f"{n}. SQL query", "Heading2"), Preformatted(items["sql"][0], S["Code"])]
+        story += [Spacer(1, 12), p(f"{n}. SQL query", "Heading2"), Preformatted(items["sql"][0], S["Code"]), Spacer(1, 8)]
         df_block(items["sql"][1])
+        chart(C.result_chart(items["sql"][1]))
         n += 1
     if "root_cause" in items:
         rc = items["root_cause"]
         story += [Spacer(1, 12), p(f"{n}. Root-cause analysis", "Heading2"), p(f"**Problem:** {rc['issue']}"),
+                  *([Spacer(1, 6), C.waterfall_chart(**rc["bridge"])] if rc.get("bridge") else []),
                   p("Computed evidence", "Heading3"), Preformatted(_latin(rc["evidence"]), S["Code"], maxLineLength=90, splitChars=" "),
                   p("AI interpretation (hypotheses are not proven)", "Heading3"), p(rc["answer"])]
         n += 1
