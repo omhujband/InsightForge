@@ -850,6 +850,105 @@ def render_relationships(ctx):
             st.error(str(exc))
 
 
+# ----------------------------------------------------------------------------- business templates
+def _guess(options: list, pattern: str) -> int:
+    return next((i for i, c in enumerate(options) if re.search(pattern, str(c), re.I)), 0)
+
+
+def _render_pareto(ctx, roles):
+    name = ctx.name
+    groups = [c for c, r in roles.items() if r != "datetime" and ctx.df[c].nunique() >= 2
+              and not pd.api.types.is_float_dtype(ctx.df[c])]
+    if not groups:
+        st.info("This needs a column that names things, such as product, customer or region.")
+        return
+    values = sorted((c for c, r in roles.items() if r == "numeric" and A.is_additive(c)),
+                    key=lambda c: 0 if re.search(r"revenue|sales|amount", c, re.I) else 1)
+    a, b = st.columns(2)
+    item = a.selectbox("Rank what?", groups, index=_guess(groups, r"product|item|sku") or _guess(groups, r"categor|customer"),
+                       key=f"par_item_{name}")
+    choice = b.selectbox("By", [*values, "Row count"], key=f"par_value_{name}")
+    table, s = A.pareto(ctx.df, item, None if choice == "Row count" else choice)
+    if table is None:
+        st.info("There are no positive totals to rank.")
+        return
+    c = st.columns(3)
+    c[0].metric("Ranked", f"{s['items']:,}")
+    c[1].metric("Make up about 80%", f"{s['top']:,}", help="Class A in the table.")
+    c[2].metric("As a share of all", f"{s['top_pct']:.0f}%")
+    st.markdown(f"**{s['top']:,}** of {s['items']:,} values of `{item}` ({s['top_pct']:.0f}%) bring in "
+                f"**{s['top_share']:.0f}%** of the total. " +
+                ("That is a concentrated pattern: protect these first." if s["top_pct"] <= 30 else
+                 "The total is fairly spread out, so no small group dominates."))
+    top = table.head(30)
+    x = list(range(len(top)))
+    fig = go.Figure(go.Bar(x=x, y=top[s["value_name"]], name=s["value_name"], hovertext=top[item]))
+    fig.add_trace(go.Scatter(x=x, y=top["Running share %"], name="Running share %", yaxis="y2", mode="lines+markers"))
+    fig.update_layout(template=T, title="Largest first" + (" (top 30)" if len(table) > 30 else ""),
+                      xaxis=dict(tickvals=x, ticktext=top[item].astype(str).str[:18]),
+                      yaxis2=dict(overlaying="y", side="right", range=[0, 105], showgrid=False))
+    st.plotly_chart(fig, width="stretch", key="par_chart")
+    notes = []
+    if s["excluded"]:
+        notes.append(f"{s['excluded']:,} value(s) with a zero or negative total are left out.")
+    if s["unnamed"]:
+        notes.append(f"{s['unnamed']:,} row(s) with no {item} are left out.")
+    st.caption(" ".join(["A = first 80% of the total, B = next 15%, C = the last 5%.", *notes]))
+    st.dataframe(table, width="stretch", hide_index=True)
+    st.download_button("⬇ Download ranking CSV", table.to_csv(index=False), "ranking_80_20.csv", "text/csv",
+                       key="par_csv")
+
+
+def _render_segments(ctx, roles):
+    name, cols = ctx.name, list(ctx.df.columns)
+    dates = [c for c, r in roles.items() if r == "datetime"]
+    values = sorted((c for c, r in roles.items() if r == "numeric" and A.is_additive(c)),
+                    key=lambda c: 0 if re.search(r"revenue|sales|amount|spend", c, re.I) else 1)
+    people = [c for c, r in roles.items() if r not in ("datetime", "numeric") and ctx.df[c].nunique() >= 2]
+    people += [c for c in cols if c not in people and re.search(r"customer|client|buyer|member", c, re.I)]
+    if not (dates and values and people):
+        st.info("Customer segments need sales-style data: a customer column, a purchase date and an amount, "
+                "with one row per purchase.")
+        return
+    a, b, c, d = st.columns(4)
+    customer = a.selectbox("Customer column", people, index=_guess(people, r"customer|client|buyer|member"),
+                           key=f"seg_cust_{name}")
+    date_col = b.selectbox("Purchase date", dates, key=f"seg_date_{name}")
+    value = c.selectbox("Amount", values, key=f"seg_value_{name}")
+    orders = ["(one per day)", *[x for x in cols if x not in (customer, date_col, value)]]
+    found = next((i for i, x in enumerate(orders) if re.search(r"(order|invoice|bill|transaction|receipt).*(id|no|num)", x, re.I)), 0)
+    order = d.selectbox("Order number", orders, index=found, key=f"seg_order_{name}")
+    table, summary, as_of = A.customer_segments(ctx.df, customer, date_col, value,
+                                                None if order == "(one per day)" else order)
+    if table is None or len(table) < 10:
+        st.info("At least 10 customers with dates and amounts are needed to compare them.")
+        return
+    if table["Orders"].max() <= 1:
+        st.warning(f"No value of `{customer}` appears in more than one order, so loyalty cannot be judged. "
+                   "Check that the right columns are selected.")
+    st.plotly_chart(px.bar(summary, x="Segment", y="Customers", template=T, title="Customers in each segment"),
+                    width="stretch", key="seg_chart")
+    st.dataframe(summary, width="stretch", hide_index=True)
+    st.caption(f"Each customer is scored 1 to 3 against the others on recency (R), orders (F) and money (M). "
+               f"'Days since' counts back from the latest date in the data, {as_of:%d %b %Y}. "
+               "Segments and actions are rules of thumb, not predictions.")
+    pick = st.selectbox("List customers in", ["All segments", *summary["Segment"]], key=f"seg_pick_{name}")
+    shown = table if pick == "All segments" else table[table["Segment"] == pick]
+    st.dataframe(shown, width="stretch", hide_index=True)
+    st.download_button("⬇ Download customer list CSV", shown.to_csv(index=False), "customer_segments.csv",
+                       "text/csv", key="seg_csv")
+
+
+def render_templates(ctx):
+    st.caption("Ready-made business analyses. They are calculated from your data, without AI.")
+    roles = A.infer_roles(ctx.df)
+    t1, t2 = st.tabs(["80/20 contributors", "Customer segments"])
+    with t1:
+        _render_pareto(ctx, roles)
+    with t2:
+        _render_segments(ctx, roles)
+
+
 # ----------------------------------------------------------------------------- statistics
 def render_statistics(ctx):
     df = ctx.df

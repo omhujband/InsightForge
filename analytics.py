@@ -1025,3 +1025,77 @@ SUMMARY_GUIDE = """**How to read this table:** each row describes one column.
 - **std**: how far values typically are from the average.
 - **min** and **max**: smallest and largest. **25%** and **75%**: a quarter and three quarters of values are below these.
 - **nan** means that measure does not apply to the column."""
+
+
+# ----------------------------------------------------------------------------- business templates
+def _named_rows(df, col) -> pd.Series:
+    """Cleaned names of `col`, without rows where the name is missing or a placeholder."""
+    keep = df[col].notna() & ~_placeholder_mask(df[col])
+    return clean_labels(df.loc[keep, col])
+
+
+def pareto(df: pd.DataFrame, item: str, value: str | None = None):
+    """80/20 ranking of `item` by the total of `value` (row count when None). Returns (table, summary).
+    Class A makes up the first 80% of the total, B the next 15%, C the rest."""
+    names = _named_rows(df, item)
+    amounts = pd.to_numeric(df.loc[names.index, value], errors="coerce") if value else pd.Series(1, index=names.index)
+    totals = amounts.groupby(names).sum().sort_values(ascending=False, kind="stable")
+    positive = totals[totals > 0]  # shares are meaningless for zero or negative totals
+    if positive.empty:
+        return None, None
+    value_name = f"Total {value}" if value else "Rows"
+    share = positive / positive.sum() * 100
+    running = share.cumsum()
+    before = running - share  # the item that crosses 80% still belongs to class A
+    table = pd.DataFrame({item: positive.index, value_name: positive.to_numpy(), "Share %": share.to_numpy().round(2),
+                          "Running share %": running.to_numpy().round(2),
+                          "Class": np.select([before < 80 - 1e-9, before < 95 - 1e-9], ["A", "B"], "C")})
+    top = int((table["Class"] == "A").sum())
+    return table, {"items": len(table), "top": top, "top_pct": top / len(table) * 100,
+                   "top_share": float(running.iloc[top - 1]), "value_name": value_name,
+                   "excluded": len(totals) - len(positive), "unnamed": len(df) - len(names)}
+
+
+SEGMENT_ACTIONS = {
+    "Champions": "Reward them and ask for referrals or reviews.",
+    "Loyal": "Offer bundles or upgrades to raise their spending.",
+    "New or recent": "Welcome them and encourage a second purchase.",
+    "At risk": "Contact them soon with a personal offer: they used to matter.",
+    "Inactive": "Try one low-cost win-back message; do not overspend.",
+    "Needs attention": "Send reminders or recommendations to re-engage them.",
+}
+
+
+def customer_segments(df: pd.DataFrame, customer: str, date_col: str, value: str, order: str | None = None):
+    """RFM segmentation: Recency, Frequency and Money, each scored 1-3 against the other customers.
+    Returns (one row per customer, summary per segment, date recency is measured from)."""
+    names = _named_rows(df, customer)
+    d = pd.DataFrame({"customer": names, "date": naive_dates(df, date_col).loc[names.index].dt.normalize(),
+                      "value": pd.to_numeric(df.loc[names.index, value], errors="coerce")})
+    if order:
+        d["order"] = df.loc[names.index, order]
+    d = d.dropna(subset=["date", "value"])
+    if d.empty:
+        return None, None, None
+    as_of = d["date"].max()
+    g = d.groupby("customer")
+    t = pd.DataFrame({"Last purchase": g["date"].max(),
+                      "Orders": g["order"].nunique() if order else g["date"].nunique(),
+                      "Total spent": g["value"].sum()})
+    t["Days since"] = (as_of - t["Last purchase"]).dt.days
+    # equal values always get an equal score
+    score = lambda s: np.ceil(s.rank(method="average", pct=True) * 3).clip(1, 3).astype(int)  # noqa: E731
+    r, f, m = score(-t["Days since"]), score(t["Orders"]), score(t["Total spent"])
+    t["R"], t["F"], t["M"] = r, f, m
+    t["Segment"] = np.select(
+        [(r == 3) & (f == 3) & (m >= 2), (r >= 2) & (f >= 2), (r == 3), (r == 1) & ((f >= 2) | (m == 3)), (r == 1)],
+        ["Champions", "Loyal", "New or recent", "At risk", "Inactive"], "Needs attention")
+    s = t.groupby("Segment").agg(Customers=("Segment", "size"), Spent=("Total spent", "sum"),
+                                 Days=("Days since", "median"))
+    total = s["Spent"].sum()
+    s["Share of money %"] = (s["Spent"] / total * 100).round(1) if total > 0 else np.nan
+    s = s.rename(columns={"Spent": "Total spent", "Days": "Typical days since"}).sort_values("Total spent", ascending=False)
+    s["Suggested action"] = [SEGMENT_ACTIONS[i] for i in s.index]
+    t = t.sort_values("Total spent", ascending=False).rename_axis(customer).reset_index()
+    t["Last purchase"] = t["Last purchase"].dt.date
+    return t, s.reset_index(), as_of

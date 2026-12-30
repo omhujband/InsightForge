@@ -32,7 +32,7 @@ insights, forecasts and reports — without writing SQL or code. Built with **Py
 | Role | Tabs |
 |---|---|
 | Viewer | Dashboard, Statistics |
-| Manager | Dashboard, AI Analyst, Documents, Statistics, Reports |
+| Manager | Dashboard, AI Analyst, Documents, Statistics, Business templates, Reports |
 | Analyst | Manager's + Evaluation, SQL, Cleaning, Forecast, Root Cause |
 | Admin | Everything, plus Relationships |
 

@@ -26,6 +26,7 @@ TABS = [
     ("root_cause", "🤖 Root Cause", views.render_root_cause),
     ("relationships", "🔗 Relationships", views.render_relationships),
     ("statistics", "📈 Statistics", views.render_statistics),
+    ("templates", "🧭 Business templates", views.render_templates),
     ("reports", "📄 Reports", views.render_reports),
 ]
 DOC_ONLY = {"rag"}  # tabs that work without a tabular dataset
