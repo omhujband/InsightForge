@@ -41,7 +41,7 @@ def render_column_types(name, raw, df):
         col = a.selectbox("Column", list(raw.columns), key=f"type_col_{name}")
         options = ["Auto", *A.TYPE_ROLES]
         now = next((label for label, role in A.TYPE_ROLES.items() if role == saved.get(col)), "Auto")
-        choice = b.selectbox("Use as", options, index=options.index(now), key=f"type_as_{name}_{col}")
+        choice = b.selectbox("Use as", options, index=options.index(now), key=f"type_as_{name}_{col}_{st.session_state.get('type_run', 0)}")
         st.caption(f"`{col}` is currently treated as: **{A.infer_roles(df)[col]}**")
         apply = st.button("Apply type", key="type_apply")
         if saved:
@@ -62,8 +62,7 @@ def render_column_types(name, raw, df):
             st.session_state.column_types[name] = new
             st.session_state.cleaning.pop(name, None)  # the cleaned copy was made with the old types
             if reset:
-                for key in [k for k in st.session_state if str(k).startswith(f"type_as_{name}_")]:
-                    del st.session_state[key]
+                _new_widgets("type_run")
             st.rerun()
 
 
@@ -144,11 +143,6 @@ def _render_chart_builder(full, df, roles, dcol, start, end, name):
 
 
 # ----------------------------------------------------------------------------- dashboard
-def _reset_filters(name):
-    for key in [k for k in st.session_state if str(k).startswith((f"flt_{name}_", f"range_{name}_"))]:
-        del st.session_state[key]
-
-
 def _dashboard_filters(df, name, roles):
     """Returns (rows matching the category filters, date column, start, end). Dates are not applied here,
     so growth can still look back to months before the chosen range."""
@@ -163,7 +157,7 @@ def _dashboard_filters(df, name, roles):
             if not d.empty:
                 lo, hi = d.min().date(), d.max().date()
                 picked = b.date_input("Date range", (lo, hi), min_value=lo, max_value=hi,
-                                      key=f"range_{name}_{dcol}_{lo}_{hi}")
+                                      key=f"range_{name}_{dcol}_{lo}_{hi}_{st.session_state.get('flt_run', 0)}")
                 if len(picked) == 2 and tuple(picked) != (lo, hi):  # one date = still choosing
                     start, end = map(pd.Timestamp, picked)
         cats = A.item_columns(df, max_items=50)[:6]
@@ -172,11 +166,11 @@ def _dashboard_filters(df, name, roles):
                 if i % 3 == 0:
                     cols = st.columns(3)
                 labels = A.clean_labels(df[col])
-                chosen = cols[i % 3].multiselect(col, sorted(labels.unique()), key=f"flt_{name}_{col}",
+                chosen = cols[i % 3].multiselect(col, sorted(labels.unique()), key=f"flt_{name}_{col}_{st.session_state.get('flt_run', 0)}",
                                                  placeholder="All")
                 if chosen:
                     mask &= labels.isin(chosen)
-        st.button("Reset filters", key="dash_reset", on_click=_reset_filters, args=(name,))
+        st.button("Reset filters", key="dash_reset", on_click=_new_widgets, args=("flt_run",))
     return df[mask], dcol, start, end
 
 
@@ -759,6 +753,9 @@ def _render_period_comparison(ctx, target) -> str:
         dim = st.selectbox("Waterfall: change by", list(tables), key=f"wf_dim_{ctx.name}")
         st.plotly_chart(charts.waterfall(tables[dim][dim], tables[dim]["change"], cmp["previous"], cmp["current"],
                                          label(previous), label(current)), width="stretch", key="dim_waterfall")
+        st.session_state.rc_bridge = {"labels": tables[dim][dim].tolist(), "changes": tables[dim]["change"].tolist(),
+                                      "start": cmp["previous"], "end": cmp["current"], "start_label": label(previous),
+                                      "end_label": label(current), "title": f"Change in {target} by {dim}"}
     for i, (dim, table) in enumerate(cmp["tables"]):
         with st.expander(f"By {dim}", expanded=i == 0):
             st.dataframe(table, width="stretch", hide_index=True)
@@ -788,12 +785,14 @@ def render_root_cause(ctx):
     nums = [c for c, r in A.infer_roles(ctx.df).items() if r == "numeric"]
     issue = st.text_input("Describe the business problem", placeholder="Revenue dropped in recent months", key="rc_issue")
     target = st.selectbox("Metric to investigate", nums or [None], key="rc_target")
+    st.session_state.rc_bridge = None  # set again below when a comparison can be drawn
     comparison = _render_period_comparison(ctx, target)
     if _need_llm(ctx) and st.button("🔎 Analyze root cause", key="rc_go") and issue.strip():
         with st.spinner("Computing evidence and analyzing…"):
             try:
                 ev, ans = agent.root_cause(ctx.router, ctx.df, issue.strip(), target, comparison)
-                st.session_state.root_cause = {"dataset": ctx.name, "issue": issue.strip(), "evidence": ev, "answer": ans}
+                st.session_state.root_cause = {"dataset": ctx.name, "issue": issue.strip(), "evidence": ev, "answer": ans,
+                                               "bridge": st.session_state.rc_bridge}
             except LLMUnavailable as exc:
                 st.error(str(exc))
     rc = st.session_state.get("root_cause")
@@ -939,9 +938,10 @@ def _render_segments(ctx, roles):
                        "text/csv", key="seg_csv")
 
 
-def _reset_what_if(name):
-    for key in ("wi_price", "wi_qty", "wi_elast"):
-        st.session_state.pop(f"{key}_{name}", None)
+def _new_widgets(counter: str):
+    """Widgets keyed with this counter are recreated at their defaults. Clearing a stored value
+    alone leaves sliders and pickers showing the old position in the browser."""
+    st.session_state[counter] = st.session_state.get(counter, 0) + 1
 
 
 def _render_what_if(ctx, roles):
@@ -993,11 +993,11 @@ def _render_what_if(ctx, roles):
         return
 
     s1, s2, s3 = st.columns(3)
-    price_pct = s1.slider("Price change %", -50, 50, 0, key=f"wi_price_{name}")
-    qty_pct = s2.slider("Quantity change %", -50, 100, 0, key=f"wi_qty_{name}")
-    elasticity = s3.slider("Customer price sensitivity", -3.0, 0.0, 0.0, 0.1, key=f"wi_elast_{name}",
+    price_pct = s1.slider("Price change %", -50, 50, 0, key=f"wi_price_{name}_{st.session_state.get('wi_run', 0)}")
+    qty_pct = s2.slider("Quantity change %", -50, 100, 0, key=f"wi_qty_{name}_{st.session_state.get('wi_run', 0)}")
+    elasticity = s3.slider("Customer price sensitivity", -3.0, 0.0, 0.0, 0.1, key=f"wi_elast_{name}_{st.session_state.get('wi_run', 0)}",
                            help="Your assumption. -1.5 means a 10% price rise loses 15% of units. 0 means no reaction.")
-    st.button("Reset", key="wi_reset", on_click=_reset_what_if, args=(name,))
+    st.button("Reset", key="wi_reset", on_click=_new_widgets, args=("wi_run",))
     other = float(d.loc[ok & ~target, "rev"].sum())
     w = A.what_if(revenue, units, price_pct, qty_pct, elasticity, other)
 
