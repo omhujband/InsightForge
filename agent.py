@@ -190,6 +190,28 @@ Write short numbered steps in simple words, saying what each part does and why. 
 End with one line starting "In short:". Explain only what the code does; do not guess its results or any numbers.""")
 
 
+def executive_summary(router: LLMRouter, findings: list[str], actions: list[str], context: str = "") -> str:
+    facts = "\n".join(f"- {x}" for x in findings)
+    drafts = "\n".join(f"- {x}" for x in actions)
+    return router.invoke(f"""Write the opening of a business report for a small-company manager, in plain English.
+
+Computed facts (the only source of numbers):
+{facts}
+
+Draft recommendations:
+{drafts}
+{('Other notes from earlier analysis (treat as unproven):\n' + context[:2500]) if context else ''}
+
+Answer with exactly:
+**Summary**
+One paragraph of at most 4 sentences.
+**Recommendations**
+At most 4 bullets, each: the action, then the fact that supports it.
+
+Use only numbers that appear in the computed facts; never calculate or estimate new ones. Do not invent causes,
+currency symbols or headings.""")
+
+
 def root_cause(router: LLMRouter, df: pd.DataFrame, issue: str, target: str | None, comparison: str = ""):
     """Returns (evidence_text, llm_answer). Evidence is computed first; the LLM must separate it from guesses."""
     evidence = "\n".join(filter(None, [comparison, build_evidence(df, target)]))

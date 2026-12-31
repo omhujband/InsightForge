@@ -20,7 +20,7 @@ from reportlab.platypus import PageBreak, Paragraph, Preformatted, SimpleDocTemp
 import analytics as A
 import report_charts as C
 
-LABELS = {"analyses": "AI analyses", "forecast": "Forecast", "cleaning": "Data cleaning log",
+LABELS = {"summary": "Executive summary", "analyses": "AI analyses", "forecast": "Forecast", "cleaning": "Data cleaning log",
           "sql": "SQL query", "root_cause": "Root-cause analysis", "rag": "Document Q&A"}
 
 
@@ -38,6 +38,14 @@ def build_text_report(name: str, df: pd.DataFrame, items: dict | None = None) ->
     items = items or {}
     L = ["InsightForge - AI DATA ANALYST REPORT", time.strftime("Generated: %Y-%m-%d %H:%M"), ""]
     L += [f"{k}: {v}" for k, v in _meta(name, df)]
+    if "summary" in items:
+        sm = items["summary"]
+        L += ["", "=== EXECUTIVE SUMMARY"]
+        if sm.get("ai"):
+            L += ["Written by AI from the computed figures below. Verify before acting.", sm["ai"], "", "Computed findings:"]
+        L += [f"- {x}" for x in sm["findings"]]
+        if not sm.get("ai"):
+            L += ["", "Recommendations (rules of thumb from the findings above):"] + [f"- {x}" for x in sm["actions"]]
     L += ["", "KEY METRICS"] + [f"  {k}: {v:,.2f}" for k, v in A.kpi_candidates(df)]
     for i, o in enumerate(items.get("analyses", []), 1):
         L += ["", f"=== AI ANALYSIS {i}: {o.question}", _df_text(o.result)]
@@ -111,6 +119,18 @@ def build_pdf_report(name: str, df: pd.DataFrame, items: dict | None = None) -> 
     def chart(drawing):  # None means there is nothing sensible to draw
         if drawing is not None:
             story.extend([Spacer(1, 6), drawing, Spacer(1, 4)])
+
+    if "summary" in items:
+        sm = items["summary"]
+        story.append(p("Executive summary", "Heading2"))
+        if sm.get("ai"):
+            story += [p("Written by AI from the computed findings below. Verify before acting."), Spacer(1, 4),
+                      p(sm["ai"]), p("Computed findings", "Heading3")]
+        story += [p(f"- {x}") for x in sm["findings"]]
+        if not sm.get("ai"):
+            story += [p("Recommendations", "Heading3"), *[p(f"- {x}") for x in sm["actions"]],
+                      p("These are rules of thumb drawn from the findings above, not predictions.")]
+        story.append(Spacer(1, 10))
 
     meta = Table([[k, v] for k, v in _meta(name, df)], colWidths=[110, 330])
     meta.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.25, colors.lightgrey),

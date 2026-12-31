@@ -35,7 +35,7 @@ DEFAULTS = {
     "use_sample": False, "derived": {}, "history": [], "suggestions": {},
     "kb": None, "kb_sig": None, "kb_notes": [], "rag_history": [],
     "cleaning": {}, "data_sigs": {}, "confirm_clear": False,
-    "column_types": {}, "explanations": {},
+    "column_types": {}, "explanations": {}, "ai_summary": None,
 }
 
 

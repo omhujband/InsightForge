@@ -15,6 +15,7 @@ import charts
 import evaluation as E
 import rag
 import reports
+import summary
 import sql_engine
 from llm import LLMUnavailable
 
@@ -1101,16 +1102,45 @@ def _report_items(ctx) -> dict:
     return items
 
 
+def _executive_summary(ctx, items) -> dict:
+    """Computed summary; optionally reworded by AI, which is kept only while the facts stay the same."""
+    data = summary.build_summary(ctx.df, items)
+    facts = (ctx.name, tuple(data["findings"]), tuple(data["actions"]))
+    saved = st.session_state.ai_summary
+    if ctx.router.configured:
+        label = "✍ Rewrite summary with AI" if not (saved and saved["facts"] == facts) else "↩ Use the computed summary"
+        if st.button(label, key="ai_summary_btn"):
+            if saved and saved["facts"] == facts:
+                st.session_state.ai_summary = None
+                st.rerun()
+            rc = items.get("root_cause")
+            try:
+                with st.spinner("Writing the summary…"):
+                    text = agent.executive_summary(ctx.router, data["findings"], data["actions"],
+                                                   _split_views(rc["answer"])[0] if rc else "")
+            except LLMUnavailable as exc:
+                st.error(str(exc))
+            else:
+                st.session_state.ai_summary = {"facts": facts, "text": text}
+                st.rerun()
+    if saved and saved["facts"] == facts:
+        data["ai"] = saved["text"]
+    return data
+
+
 def render_reports(ctx):
-    avail = _report_items(ctx)
+    avail = {"summary": None, **_report_items(ctx)}  # the summary is filled in from the chosen sections
+    ran = len(avail) > 1
     st.caption("The report includes everything you have run on this dataset in this session. "
                "Run more tabs (AI Analyst, Forecast, Cleaning, SQL, Root Cause, Documents) to make it richer.")
     chosen = st.multiselect("Sections to include", list(avail), default=list(avail),
                             format_func=lambda k: reports.LABELS[k],
                             key=f"rep_sections_{ctx.name}_{'-'.join(avail)}")  # new sections => fresh default (all ticked)
     items = {k: v for k, v in avail.items() if k in chosen}
+    if "summary" in items:
+        items["summary"] = _executive_summary(ctx, items)
     text = reports.build_text_report(ctx.name, ctx.df, items)
-    with st.expander("Preview", expanded=not avail):
+    with st.expander("Preview", expanded=not ran):
         st.text(text)
     c1, c2 = st.columns(2)
     c1.download_button("⬇ Download text report", text, "executive_report.txt", "text/plain")
@@ -1120,5 +1150,5 @@ def render_reports(ctx):
     pdf = st.session_state.get("pdf")
     if pdf and pdf["content"] == content:
         c2.download_button("⬇ Download PDF", pdf["bytes"], "AI_Data_Analyst_Report.pdf", "application/pdf")
-    if not avail:
-        st.info("Nothing from the AI features has been run yet, so the report only has the dataset overview.")
+    if not ran:
+        st.info("Nothing from the AI features has been run yet, so the report only has the summary and dataset overview.")
