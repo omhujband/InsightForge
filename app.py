@@ -50,8 +50,30 @@ def get_embedder_cached():
 
 
 @st.cache_data(show_spinner=False, max_entries=32)
-def cached_load(name: str, data: bytes):
-    return analytics.load_file(name, data)
+def cached_load(name: str, data: bytes, sheet: str | None = None):
+    return analytics.load_file(name, data, sheet)
+
+
+@st.cache_data(show_spinner=False, max_entries=32)
+def cached_sheets(name: str, data: bytes):
+    """(all sheet names, the first one that has rows) of an Excel file."""
+    sheets = analytics.excel_sheets(data)
+    for sheet in sheets:
+        try:
+            cached_load(name, data, sheet)
+            return sheets, sheet
+        except ValueError:  # a blank or cover sheet
+            continue
+    return sheets, sheets[0]
+
+
+def _add_dataset(dfs: dict, problems: list, label: str, name: str, data: bytes, sheet: str | None = None):
+    if label in dfs:
+        label = f"{label} (2)"
+    try:
+        dfs[label] = cached_load(name, data, sheet)
+    except Exception as exc:
+        problems.append(f"{label}: {exc}")
 
 
 def collect_sources(uploaded):
@@ -59,16 +81,27 @@ def collect_sources(uploaded):
     if st.session_state.use_sample:
         items += [(p.name, p.read_bytes()) for p in sorted(config.DATA_DIR.glob("sample_*"))]
     dfs, docs, problems = {}, [], []
-    for name, data in items:
+    for position, (name, data) in enumerate(items):
         ext = Path(name).suffix.lower()
         if len(data) > config.MAX_UPLOAD_MB * 1_048_576:
             problems.append(f"{name}: larger than {config.MAX_UPLOAD_MB} MB.")
-        elif ext in analytics.TABULAR_EXT:
+        elif ext in (".xlsx", ".xls"):
             try:
-                label = name if name not in dfs else f"{name} (2)"
-                dfs[label] = cached_load(name, data)
+                sheets, first = cached_sheets(name, data)
             except Exception as exc:
                 problems.append(f"{name}: {exc}")
+                continue
+            if len(sheets) == 1:
+                _add_dataset(dfs, problems, name, name, data)
+                continue
+            chosen = st.sidebar.multiselect(f"Sheets to load from {name}", sheets, default=[first],
+                                            key=f"sheets_{position}_{name}_{hash(tuple(sheets))}")
+            if not chosen:
+                problems.append(f"{name}: choose at least one sheet to load it.")
+            for sheet in chosen:
+                _add_dataset(dfs, problems, f"{name} [{sheet}]", name, data, sheet)
+        elif ext in analytics.TABULAR_EXT:
+            _add_dataset(dfs, problems, name, name, data)
         elif ext in analytics.DOC_EXT:
             docs.append((name, data))
     dfs.update(st.session_state.derived)

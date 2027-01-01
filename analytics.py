@@ -22,7 +22,12 @@ DOC_EXT = (".pdf", ".txt")
 
 
 # ----------------------------------------------------------------------------- loading
-def load_file(name: str, data: bytes) -> pd.DataFrame:
+def excel_sheets(data: bytes) -> list[str]:
+    with pd.ExcelFile(BytesIO(data)) as book:
+        return [str(s) for s in book.sheet_names]
+
+
+def load_file(name: str, data: bytes, sheet: str | None = None) -> pd.DataFrame:
     ext = Path(name).suffix.lower()
     if ext == ".csv":
         for enc in ("utf-8", "utf-8-sig", "latin-1"):
@@ -34,7 +39,7 @@ def load_file(name: str, data: bytes) -> pd.DataFrame:
         else:
             raise ValueError("Could not decode the CSV file.")
     elif ext in (".xlsx", ".xls"):
-        df = pd.read_excel(BytesIO(data))
+        df = pd.read_excel(BytesIO(data), sheet_name=0 if sheet is None else sheet)
     elif ext == ".json":
         try:
             df = pd.read_json(BytesIO(data))
@@ -43,7 +48,7 @@ def load_file(name: str, data: bytes) -> pd.DataFrame:
     else:
         raise ValueError(f"Unsupported file type: {ext}")
     if df.empty:
-        raise ValueError("The file contains no rows.")
+        raise ValueError(f"The {'file' if sheet is None else 'sheet'} contains no rows.")
     df.columns = [str(c).strip() for c in df.columns]
     return df
 
