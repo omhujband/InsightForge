@@ -110,11 +110,7 @@ def collect_sources(uploaded):
 
 def drop_replaced_results(name, df):
     """Forget results of a dataset whose contents changed under the same name (re-cleaned, re-uploaded)."""
-    try:
-        rows = pd.util.hash_pandas_object(df, index=False)
-    except TypeError:  # unhashable cells, e.g. nested lists from JSON
-        rows = pd.util.hash_pandas_object(df.astype(str), index=False)
-    sig = hash((tuple(map(str, df.columns)), rows.values.tobytes()))
+    sig = analytics.fingerprint(df)
     ss = st.session_state
     if ss.data_sigs.setdefault(name, sig) == sig:
         return

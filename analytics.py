@@ -1,7 +1,12 @@
 """Deterministic data logic: loading, profiling, KPIs, cleaning, relationships, forecasting."""
 from __future__ import annotations
 
+import copy
+import functools
+import hashlib
 import re
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -22,6 +27,38 @@ DOC_EXT = (".pdf", ".txt")
 
 
 # ----------------------------------------------------------------------------- loading
+# ----------------------------------------------------------------------------- caching
+def fingerprint(df: pd.DataFrame) -> tuple:
+    """Changes whenever any value, column name, type or user-chosen column type changes."""
+    try:
+        rows = pd.util.hash_pandas_object(df, index=False)
+    except TypeError:  # unhashable cells, e.g. nested lists from JSON
+        rows = pd.util.hash_pandas_object(df.astype(str), index=False)
+    return (tuple(map(str, df.columns)), tuple(map(str, df.dtypes)), repr(df.attrs.get("role_overrides")),
+            hashlib.blake2b(rows.to_numpy().tobytes()).digest())
+
+
+def _remember(fn, size=8):
+    """Reuse the result for identical data: every tab reruns on each click, and some checks take seconds."""
+    cache, lock = OrderedDict(), threading.Lock()
+
+    @functools.wraps(fn)
+    def run(df):
+        key = fingerprint(df)
+        with lock:
+            if key in cache:
+                cache.move_to_end(key)
+                return copy.deepcopy(cache[key])
+        result = fn(df)
+        with lock:
+            cache[key] = result
+            while len(cache) > size:
+                cache.popitem(last=False)
+        return copy.deepcopy(result)
+
+    return run
+
+
 def excel_sheets(data: bytes) -> list[str]:
     with pd.ExcelFile(BytesIO(data)) as book:
         return [str(s) for s in book.sheet_names]
@@ -482,6 +519,7 @@ def _extreme_bounds(df) -> dict:
 _NON_NEGATIVE_RE = re.compile(r"qty|quantity|units|price|^age$|_age$", re.I)
 
 
+@_remember
 def quality_report(df: pd.DataFrame) -> dict:
     """Data quality score out of 100, the five checks behind it, and column-level type and outlier findings."""
     findings = []
@@ -558,6 +596,7 @@ def quality_report(df: pd.DataFrame) -> dict:
             "columns": pd.DataFrame(findings, columns=["Column", "Issue", "Values", "What to do"])}
 
 
+@_remember
 def propose_cleaning(df: pd.DataFrame) -> list[CleaningAction]:
     text = _text_cols(df)
     padded = sum(int((df[c].dropna().astype(str) != df[c].dropna().astype(str).str.strip()).sum()) for c in text)
