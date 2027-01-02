@@ -45,7 +45,7 @@ class LLMRouter:
     def invoke(self, prompt: str) -> str:
         """Return the model's text. Tries providers in order, skipping ones cooling down."""
         if not self._clients:
-            raise LLMUnavailable("No LLM is configured. Add an API key to .env (see working.md).")
+            raise LLMUnavailable("No LLM is configured. Add an API key to .env (see SETUP.md).")
         now = time.time()
         ready = [c for c in self._clients if self._cooldown.get(c[0], 0) <= now]
         errors: list[str] = []

@@ -26,7 +26,7 @@ def _need_llm(ctx) -> bool:
     if ctx.router.configured:
         return True
     st.info("This feature needs an LLM. Add a free Groq or Gemini key to `.env` and restart the app "
-            "(see working.md). Features without the 🤖 icon work without any key.")
+            "(see SETUP.md). Features without the 🤖 icon work without any key.")
     return False
 
 

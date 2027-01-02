@@ -144,7 +144,7 @@ def main():
     if router.configured:
         st.sidebar.caption("🤖 Model: " + ", ".join(router.provider_names[:2]))
     else:
-        st.sidebar.warning("No LLM key configured: AI features are disabled (see working.md).")
+        st.sidebar.warning("No LLM key configured: AI features are disabled (see SETUP.md).")
     for err in router.init_errors:
         st.sidebar.warning(err)
 
