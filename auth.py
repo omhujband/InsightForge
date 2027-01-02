@@ -14,11 +14,11 @@ import config
 
 PERMISSIONS: dict[str, set[str]] = {
     "viewer": {"dashboard", "statistics"},
-    "manager": {"dashboard", "ai_analyst", "rag", "statistics", "reports"},
+    "manager": {"dashboard", "ai_analyst", "rag", "statistics", "templates", "reports"},
     "analyst": {"dashboard", "ai_analyst", "rag", "evaluation", "sql", "cleaning", "forecast",
-                "root_cause", "statistics", "copilot", "reports"},
+                "root_cause", "statistics", "templates", "reports"},
     "admin": {"dashboard", "ai_analyst", "rag", "evaluation", "sql", "cleaning", "forecast",
-              "root_cause", "relationships", "statistics", "copilot", "reports"},
+              "root_cause", "relationships", "statistics", "templates", "reports"},
 }
 
 
